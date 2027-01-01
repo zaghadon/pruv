@@ -29,7 +29,18 @@ const SKIP: [&str; 14] = [
     "pruv",
 ];
 
+/// Reads the source and infers everything.
 pub fn scan(root: &Path) -> Result<Binding> {
+    read(root, None)
+}
+
+/// Reads the source again for a proof. What the binding says about tenants,
+/// owners and final states stands. What the code does to keep them is read anew.
+pub fn evidence(root: &Path, intent: &Binding) -> Result<Binding> {
+    read(root, Some(intent))
+}
+
+fn read(root: &Path, intent: Option<&Binding>) -> Result<Binding> {
     let files = source_files(root);
     let (stack, facts) = if laravel::detect(root) {
         (Stack::LaravelEloquent, laravel::scan(root, &files)?)
@@ -41,7 +52,7 @@ pub fn scan(root: &Path) -> Result<Binding> {
             root.display()
         );
     };
-    Ok(infer::bind(stack, facts))
+    Ok(infer::bind(stack, facts, intent))
 }
 
 /// Every source file the scan looks at, in a stable order.

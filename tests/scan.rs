@@ -498,3 +498,16 @@ fn tells_a_guard_from_its_opposite() {
         "it only says what is refused"
     );
 }
+
+/// `isFinal()` on the enum says it outright, so there is nothing to guess.
+#[test]
+fn takes_final_states_from_the_code_that_names_them() {
+    let app = Scratch::copy_of("bench/lantern", "is-final");
+    let last = "    case Withdrawn = 'withdrawn';\n";
+    let says = format!(
+        "{last}\n    public function isFinal(): bool\n    {{\n        return in_array($this, [self::Collected, self::Lapsed, self::Withdrawn], true);\n    }}\n"
+    );
+    app.replace("app/Enums/QueueStage.php", last, &says);
+    let b = app.scan();
+    assert_eq!(resource(&b, "Hold")["status"]["final_states"], serde_json::json!(["collected", "lapsed", "withdrawn"]));
+}
