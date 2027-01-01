@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem in pruv
+    url: https://github.com/zaghadon/pruv/security/advisories/new
+    about: Please report it privately.

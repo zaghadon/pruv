@@ -1,0 +1,43 @@
+name: pruv got something wrong
+description: A wrong fact in the scan, a missed bug, or a false alarm.
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What went wrong
+      options:
+        - The scan got a fact wrong or missed one
+        - A check held, but the app is broken
+        - A check reported a violation, but the app is fine
+        - A check was inconclusive and should not be
+        - pruv crashed or could not run
+    validations:
+      required: true
+  - type: dropdown
+    id: stack
+    attributes:
+      label: Stack
+      options: [Laravel, Next.js]
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: The code that shows it
+      description: A few lines are enough. Use made-up names, and leave out credentials and customer data.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What pruv said, and what you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `pruv --version`, and your operating system.
+    validations:
+      required: true
