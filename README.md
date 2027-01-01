@@ -52,7 +52,7 @@ sudo install "pruv-$target/pruv" /usr/local/bin/pruv
 Or build it with Rust 1.90 or newer and a C compiler:
 
 ```bash
-cargo install --locked --git https://github.com/zaghadon/pruv --tag v0.2.0
+cargo install --locked --git https://github.com/zaghadon/pruv --tag v0.3.0
 ```
 
 The tests it writes run on Node 22 or newer for Next.js, and on your app's own PHPUnit for Laravel.
