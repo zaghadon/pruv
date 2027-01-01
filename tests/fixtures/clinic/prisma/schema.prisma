@@ -1,0 +1,54 @@
+// A source-only fixture in idioms the benchmark's app does not use.
+datasource db {
+  provider = "postgresql"
+}
+
+enum AppointmentStatus {
+  BOOKED
+  CHECKED_IN
+  COMPLETED
+  NO_SHOW
+}
+
+model Practice {
+  id    String @id @default(cuid())
+  name  String
+  staff Staff[]
+}
+
+model Staff {
+  id           String   @id @default(cuid())
+  practiceId   String
+  practice     Practice @relation(fields: [practiceId], references: [id])
+  email        String   @unique
+  passwordHash String
+  role         String   @default("clinician")
+}
+
+model Patient {
+  id          String   @id @default(cuid())
+  practiceId  String
+  practice    Practice @relation(fields: [practiceId], references: [id])
+  createdById String
+  createdBy   Staff    @relation(fields: [createdById], references: [id])
+  fullName    String
+  bornOn      DateTime?
+}
+
+model Appointment {
+  id         String            @id @default(cuid())
+  practiceId String
+  practice   Practice          @relation(fields: [practiceId], references: [id])
+  patientId  String
+  patient    Patient           @relation(fields: [patientId], references: [id])
+  status     AppointmentStatus @default(BOOKED)
+  startsAt   DateTime
+}
+
+model Refund {
+  id             String      @id @default(cuid())
+  appointmentId  String
+  appointment    Appointment @relation(fields: [appointmentId], references: [id])
+  amount         Int
+  idempotencyKey String      @unique
+}

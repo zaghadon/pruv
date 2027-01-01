@@ -1,0 +1,1 @@
+{ "name": "clinic", "private": true, "dependencies": { "next": "16.0.0", "@prisma/client": "7.0.0", "zod": "4.0.0" } }
