@@ -2,19 +2,10 @@
 //! binding and the plan must contain. Many of the cases below once led to a
 //! false statement, or to silence.
 
+mod common;
+
+use common::*;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-fn pruv(args: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_pruv")).args(args).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8(output.stdout).unwrap()
-}
-
-fn here(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
-}
 
 fn scan(path: &str) -> Value {
     serde_json::from_str(&pruv(&["scan", here(path).to_str().unwrap(), "-o", "-"])).unwrap()
@@ -30,52 +21,6 @@ fn route<'v>(binding: &'v Value, method: &str, path: &str) -> &'v Value {
         .iter()
         .find(|r| r["method"] == method && r["path"] == path)
         .unwrap_or_else(|| panic!("no route {method} {path}"))
-}
-
-/// An app in a temporary folder that is removed afterwards.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-impl Scratch {
-    fn new(name: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!("pruv-test-{}-{}", std::process::id(), name.replace('/', "-")));
-        let _ = std::fs::remove_dir_all(&dir);
-        Scratch(dir)
-    }
-
-    fn copy_of(app: &str, name: &str) -> Scratch {
-        let scratch = Scratch::new(name);
-        for file in
-            walkdir::WalkDir::new(here(app)).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_file())
-        {
-            scratch.write(
-                file.path().strip_prefix(here(app)).unwrap().to_str().unwrap(),
-                &std::fs::read_to_string(file.path()).unwrap(),
-            );
-        }
-        scratch
-    }
-
-    fn write(&self, file: &str, text: &str) {
-        let to = self.0.join(file);
-        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-        std::fs::write(to, text).unwrap();
-    }
-
-    fn replace(&self, file: &str, from: &str, to: &str) {
-        let text = std::fs::read_to_string(self.0.join(file)).unwrap();
-        assert!(text.contains(from), "{file} has no {from}");
-        self.write(file, &text.replacen(from, to, 1));
-    }
-
-    fn scan(&self) -> Value {
-        serde_json::from_str(&pruv(&["scan", self.0.to_str().unwrap(), "-o", "-"])).unwrap()
-    }
 }
 
 /// Compiles a copy of an app. Returns the ids of its checks, and what was printed.
