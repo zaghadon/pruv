@@ -1,0 +1,31 @@
+[package]
+name = "pruv"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.90"
+description = "Checks that a Next.js or Laravel app keeps its tenants apart, its owners in charge, its retries single and its final states final."
+license = "Apache-2.0"
+repository = "https://github.com/zaghadon/pruv"
+readme = "README.md"
+keywords = ["authorization", "idempotency", "multi-tenant", "laravel", "nextjs"]
+categories = ["command-line-utilities", "development-tools::testing"]
+exclude = [".github/"]
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+serde_yaml_ng = "0.10.0"
+sha2 = "0.11.3"
+tree-sitter = "0.27.3"
+tree-sitter-php = "0.26.0"
+tree-sitter-typescript = "0.23.2"
+walkdir = "3.1.1"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+strip = true
