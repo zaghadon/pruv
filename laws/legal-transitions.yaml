@@ -12,6 +12,14 @@ needs:
   - which routes write the status, and to what
 checks:
   leave-final-state: A record is moved into a final state, then every other state-changing route is called on it. The record must read back unchanged. A route that also creates something must refuse; any other may answer that nothing was left to do.
+formal:
+  model: Pruv/Records.lean
+  law: keepsFinal
+  says: >-
+    A record that is in a final state when the route writes is in the same state
+    afterwards, also when requests overlap.
+  proved_by:
+    settles: The route refuses final states under a lock, or in the statement that writes.
 does_not_show:
   - Transitions between states that are not final.
   - That the inferred final states match what the business intends. Confirm them in the binding.

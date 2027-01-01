@@ -18,6 +18,14 @@ checks:
   foreign-write: A user of tenant B changes, deletes or acts on a record of tenant A. The answer must be a refusal and the record must read back unchanged.
   foreign-list: A list requested by tenant B must not contain a record that tenant A can see in its own list.
   foreign-reference: A user of tenant B creates a record that points at a record of tenant A. The answer must be a refusal.
+formal:
+  model: Pruv/Records.lean
+  law: sameTenant
+  says: >-
+    Whoever gets through to a record belongs to its tenant, for any number of
+    requests in any order, whatever other code does to the records meanwhile.
+  proved_by:
+    isolates: Every lookup of the record in the route is limited to the signed-in user's own tenant.
 does_not_show:
   - Leaks through logs, exports, search, caches or background jobs.
   - Isolation on routes listed as not exercised in the report.

@@ -15,6 +15,14 @@ needs:
   - two test users in one tenant, one of them without such a role
 checks:
   non-owner-write: A user of the same tenant who neither owns the record nor has a privileged role changes or deletes it. The answer must be a refusal and the record must read back unchanged.
+formal:
+  model: Pruv/Records.lean
+  law: byOwner
+  says: >-
+    Whoever changes a record through the route owns it or has a privileged role,
+    for any number of requests in any order.
+  proved_by:
+    guards: The route turns away everyone but the owner and the privileged roles.
 does_not_show:
   - That the ownership rule itself is the right rule.
   - Rules based on role alone, such as "only an admin may cancel".
