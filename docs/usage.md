@@ -26,6 +26,7 @@ Some things only you can add:
 - **`"must_not_repeat": true`** on a route: the same request sent twice must take effect once, even without an idempotency key.
 - **`"tenant_key"`** on a resource that should be private, when the code never limits it to its owner.
 - **`"example"`** on a body field, when the value pruv makes up is rejected.
+- **`"vouch"`** on a route, when a guard is out of pruv's sight and a [proof](proofs.md#when-pruv-cannot-see-a-guard) needs it.
 - **`login.fields`**, when signing in needs more than a name and a password, such as a device name.
 
 Keep `pruv.json` under version control. If a guard is removed later, a fresh scan may no longer know that the guard was ever there, while the committed binding still does.
@@ -91,7 +92,7 @@ The full record goes to `pruv-report.json`: every request sent, the routes that 
 
 ## Limits
 
-- **It proves nothing.** Routes, inputs and timings that were not tried stay unknown.
+- **Checks prove nothing.** Routes, inputs and timings that were not tried stay unknown. [Proofs](proofs.md) cover inputs and timings, for a model of the app.
 - **Not covered:** Livewire and Volt components, server actions, the Pages Router, GraphQL, queued jobs, raw SQL, file storage, and data layers other than Prisma and Eloquent. The scan says so when it meets Livewire pages, server actions, Pages Router endpoints or route files that nothing loads. It does not detect the others.
 - **An app that is already broken can hide what is private.** If no route limits a record to its owner any more, the scan can only ask.
 - **Rules based on role alone**, such as "only an admin may cancel", have no law yet.
@@ -99,5 +100,5 @@ The full record goes to `pruv-report.json`: every request sent, the routes that 
 - **A web route that answers with a redirect** can be shown to turn other users away. When its guard is missing, the result is `inconclusive` unless a change can be seen, because a redirect does not say what happened.
 - **Values with a meaning** cannot be made up. When creating a record takes stock or credit, give the test user what it needs and set an `example` in the binding.
 - **Users who belong to several tenants** are not modelled. Each test user acts in one.
-- **Parallel retries are not checked on Laravel**, because its tests run in one process.
+- **Parallel retries are not checked on Laravel**, because its tests run in one process. `pruv prove` covers them in the model.
 - **Windows** is untested.
