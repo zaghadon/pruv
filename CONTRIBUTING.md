@@ -66,6 +66,8 @@ node bench/mutants.mjs laravel
 node bench/mutants.mjs next
 ```
 
+CI runs the two Next.js ones.
+
 ## Pull requests
 
 - Keep each one to a single change, and say what it changes and how you checked it.
