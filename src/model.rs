@@ -94,6 +94,9 @@ pub struct Resource {
     pub ownership: Option<Ownership>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    /// Columns of the unique index that holds the idempotency key. Empty when the schema has none.
+    #[serde(skip)]
+    pub key_index: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
     pub fields: Vec<Field>,
@@ -125,6 +128,59 @@ pub struct Status {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starts_as: Option<String>,
     pub basis: Basis,
+}
+
+/// Something a person can vouch for on a route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Guarantee {
+    /// Users of other tenants are turned away.
+    Tenant,
+    /// Users who neither own the record nor have a privileged role are turned away.
+    Owner,
+    /// A record in a final state is refused at the very moment of the write.
+    Status,
+    /// The same request sent again is recognised, also while the first one runs.
+    Once,
+}
+
+/// What happens between a route's check of a status and its write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Timing {
+    /// The statement that writes asks for the state, so nothing can come in between.
+    InWrite,
+    /// The record is locked from before the check until after the write.
+    Locked,
+    /// Another request can change the record in between.
+    BeforeWrite,
+    /// The scan cannot tell.
+    Unclear,
+    /// It asks for the state of another record instead, whose name this is.
+    OfAnother(String),
+    /// A person says that nothing can. The place is their reason.
+    Vouched,
+}
+
+/// The check that decides in which states a route changes a record's status.
+#[derive(Clone, Debug)]
+pub struct StatusCheck {
+    pub resource: String,
+    /// The route goes on only in these states.
+    pub accepts: Vec<String>,
+    pub how: Timing,
+    pub at: String,
+    /// Another column that the same condition asks for.
+    pub beside: Option<String>,
+}
+
+/// A comparison of a record's owner with the current user that turns others away.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnerCheck {
+    pub resource: String,
+    pub key: String,
+    pub at: String,
+    /// Every request meets it, and only the owner or a role gets past.
+    pub firm: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +248,32 @@ pub struct Route {
     pub writes_status: Vec<StatusUse>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires_status: Vec<StatusUse>,
+    /// Guards that the scan cannot see and a person answers for, each with the
+    /// reason: `tenant`, `owner`, `status` or `once`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vouch: BTreeMap<Guarantee, String>,
+    // What follows is evidence for a proof. It is not written to the binding,
+    // because a proof from an old scan would say nothing about today's source.
+    /// How it makes sure of the state it needs before it writes another.
+    #[serde(skip)]
+    pub status_checks: Vec<StatusCheck>,
+    /// It may write a status that the scan could not name.
+    #[serde(skip)]
+    pub status_unclear: bool,
+    #[serde(skip)]
+    pub owner_checks: Vec<OwnerCheck>,
+    /// The same with the tenant in place of the owner.
+    #[serde(skip)]
+    pub tenant_checks: Vec<OwnerCheck>,
+    /// A rule that may turn users away, in code the scan could not read.
+    #[serde(skip)]
+    pub unread_guard: Option<String>,
+    /// Whether the key it stores was traced to the request.
+    #[serde(skip)]
+    pub stores_sent_key: bool,
+    /// It takes some lock, so two requests may not be able to overlap.
+    #[serde(skip)]
+    pub takes_lock: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guards: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -257,6 +339,12 @@ pub struct Query {
     /// Whether the tenant key appears in the query. Absent when the scan cannot tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub names_tenant: Option<bool>,
+    /// Looks for a record that already has the idempotency key.
+    #[serde(skip)]
+    pub by_key: bool,
+    /// The tenant key is limited to the signed-in user's own value, and no row gets around that.
+    #[serde(skip)]
+    pub limited: bool,
 }
 
 impl Binding {
