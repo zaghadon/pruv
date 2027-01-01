@@ -1,0 +1,13 @@
+<?php
+
+namespace App\Models;
+
+use App\Enums\RewardSide;
+use Illuminate\Database\Eloquent\Model;
+
+class Reward extends Model
+{
+    protected $guarded = [];
+
+    protected $casts = ['role' => RewardSide::class];
+}

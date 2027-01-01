@@ -1,0 +1,8 @@
+{
+  "note": "Made-up test users for the Lantern app. Test values only. `create` lets pruv add them to an empty test database.",
+  "actors": [
+    { "alias": "librarian", "tenant": "staff", "role": "librarian", "identifier": "lena@lantern.test", "password": "lena-test-password", "create": { "name": "Lena", "email": "lena@lantern.test", "role": "librarian" } },
+    { "alias": "ada", "tenant": "ada", "role": "reader", "identifier": "ada@lantern.test", "password": "ada-test-password", "create": { "name": "Ada", "email": "ada@lantern.test", "role": "reader" } },
+    { "alias": "ben", "tenant": "ben", "role": "reader", "identifier": "ben@lantern.test", "password": "ben-test-password", "create": { "name": "Ben", "email": "ben@lantern.test", "role": "reader" } }
+  ]
+}
