@@ -299,15 +299,8 @@ impl Draft {
 impl<'b> Planner<'b> {
     // -------------------------------------------------------------- facts
 
-    /// A resource belongs to a tenant if it carries the key, is the tenant, or hangs off something that does.
-    ///
-    /// Where each user is their own tenant only the key counts. A review may be
-    /// public although the order it points at is not.
     fn is_tenant_owned(&self, name: &str) -> bool {
-        if self.b.users_are_tenants() {
-            return self.b.resource(name).is_some_and(|r| r.tenant_key.is_some());
-        }
-        self.tenant_owned(name, 0)
+        self.b.is_tenant_owned(name)
     }
 
     /// Why a target is not checked for isolation.
@@ -337,18 +330,6 @@ impl<'b> Planner<'b> {
             }
             None => (GapKind::NotApplicable, format!("nothing shows that a {target} is private to one user")),
         }
-    }
-    fn tenant_owned(&self, name: &str, depth: usize) -> bool {
-        let Some(r) = self.b.resource(name) else { return false };
-        if r.tenant_key.is_some() || self.b.tenant.as_ref().is_some_and(|t| t.model == name) {
-            return true;
-        }
-        let user = self.b.principal.as_ref().map(|p| p.model.as_str());
-        depth < 3
-            && r.fields
-                .iter()
-                .filter_map(|f| f.references.as_deref())
-                .any(|t| Some(t) != user && t != name && self.tenant_owned(t, depth + 1))
     }
 
     fn target<'r>(&self, route: &'r Route) -> Option<&'r str> {
@@ -510,7 +491,7 @@ impl<'b> Planner<'b> {
     }
 
     fn stores_key(&self, route: &Route) -> Option<&'b Resource> {
-        route.creates.iter().filter_map(|c| self.b.resource(c)).find(|r| r.idempotency_key.is_some())
+        self.b.stores_key(route)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1403,7 +1384,7 @@ fn sends_to(send: &str, route: &Route) -> bool {
 }
 
 /// Whether the request itself carries a key that names it.
-fn reads_key(route: &Route) -> bool {
+pub fn reads_key(route: &Route) -> bool {
     route.headers.iter().any(|h| h.contains("idempoten"))
         || route.body.iter().any(|f| snake(&f.name).contains("idempoten"))
 }
