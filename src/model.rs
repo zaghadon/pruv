@@ -268,6 +268,35 @@ impl Binding {
     pub fn users_are_tenants(&self) -> bool {
         self.tenant.as_ref().zip(self.principal.as_ref()).is_some_and(|(t, p)| t.model == p.model)
     }
+
+    /// A resource belongs to a tenant if it carries the key, is the tenant, or hangs off something that does.
+    ///
+    /// Where each user is their own tenant only the key counts. A review may be
+    /// public although the order it points at is not.
+    pub fn is_tenant_owned(&self, name: &str) -> bool {
+        if self.users_are_tenants() {
+            return self.resource(name).is_some_and(|r| r.tenant_key.is_some());
+        }
+        self.tenant_owned(name, 0)
+    }
+
+    fn tenant_owned(&self, name: &str, depth: usize) -> bool {
+        let Some(r) = self.resource(name) else { return false };
+        if r.tenant_key.is_some() || self.tenant.as_ref().is_some_and(|t| t.model == name) {
+            return true;
+        }
+        let user = self.principal.as_ref().map(|p| p.model.as_str());
+        depth < 3
+            && r.fields
+                .iter()
+                .filter_map(|f| f.references.as_deref())
+                .any(|t| Some(t) != user && t != name && self.tenant_owned(t, depth + 1))
+    }
+
+    /// What a route creates with an idempotency key on it.
+    pub fn stores_key(&self, route: &Route) -> Option<&Resource> {
+        route.creates.iter().filter_map(|c| self.resource(c)).find(|r| r.idempotency_key.is_some())
+    }
 }
 
 /// The resource a route without a trailing parameter lists or adds to: what the
