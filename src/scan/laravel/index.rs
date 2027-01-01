@@ -175,13 +175,24 @@ impl<'a> Index<'a> {
         })
     }
 
-    /// The text of a class and the traits it uses.
-    pub fn text_with_traits(&self, class: &Class<'a>) -> Vec<&'a str> {
-        let traits = class.traits.iter().filter_map(|t| self.classes.get(&self.resolve(class.source, t)?));
-        std::iter::once((class.source, class.node))
-            .chain(traits.map(|t| (t.source, t.node)))
-            .map(|(s, n)| s.s(n))
-            .collect()
+    /// A class, its traits and its parents, as far as they are in this application.
+    /// Also the traits that are not.
+    pub fn parts(&self, class: &str) -> (Vec<(&'a Source, Node<'a>)>, Vec<String>) {
+        let (mut parts, mut elsewhere) = (vec![], vec![]);
+        let mut open = vec![class.to_string()];
+        let mut seen = HashSet::new();
+        while let Some(name) = open.pop().filter(|_| seen.len() < 32) {
+            let Some(class) = self.classes.get(&name).filter(|_| seen.insert(name.clone())) else { continue };
+            parts.push((class.source, class.node));
+            open.extend(class.parent.iter().filter_map(|p| self.resolve(class.source, p)));
+            for written in &class.traits {
+                match self.resolve(class.source, written) {
+                    Some(full) => open.push(full),
+                    None => elsewhere.push(last_part(written).to_string()),
+                }
+            }
+        }
+        (parts, elsewhere)
     }
 
     /// Whether a class extends something with this short name, however far up.

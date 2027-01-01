@@ -10,7 +10,7 @@ use super::facts::*;
 use super::infer::find_principal;
 use super::syntax::*;
 use anyhow::Result;
-use handlers::{Frame, MAX_CALL_DEPTH, Visited, enclosing_method};
+use handlers::{Frame, Holding, MAX_CALL_DEPTH, enclosing_method};
 use index::{Held, Index, Scope};
 use php::*;
 use std::collections::HashSet;
@@ -49,6 +49,12 @@ pub fn scan(root: &Path, files: &[PathBuf]) -> Result<Facts> {
     models::read(&mut index, &sources, &mut facts);
     facts.models = index.models.clone();
     index.principal = find_principal(&facts);
+    let scopes: Vec<(Vec<String>, bool)> =
+        index.models.iter().map(|m| index.own_limits(m.class.as_deref().unwrap_or(""))).collect();
+    for (model, (columns, unread)) in index.models.iter_mut().zip(scopes) {
+        (model.scopes, model.scope_unread) = (columns, unread);
+    }
+    facts.models = index.models.clone();
     for source in &sources {
         find_roles(&index, source, &mut facts);
         if source.rel.contains("Policies/") {
@@ -80,9 +86,17 @@ fn find_left_states<'a>(index: &Index<'a>, source: &'a Source, facts: &mut Facts
         let typed = parameters(source, node).into_iter().filter_map(|p| Some((p.name, index.typed(source, &p.kind)?)));
         let this = index.enclosing(source, node).unwrap_or_default();
         // At full depth: every method is read by itself, so there is no need to follow calls.
-        let frame = Frame { source, this, scope: typed.collect(), depth: MAX_CALL_DEPTH, returned: None };
+        let frame = Frame {
+            source,
+            this,
+            scope: typed.collect(),
+            depth: MAX_CALL_DEPTH,
+            function: node,
+            returned: None,
+            hold: Holding::default(),
+        };
         let mut read = RawRoute::default();
-        index.read_body(node, frame, &mut Visited::new(), &mut read);
+        index.read_body(node, frame, &mut Visited::default(), &mut read);
         for asked in read.status_accepts {
             if read.status_writes.iter().any(|w| w.subject == asked.subject && w.state != asked.state) {
                 facts.left_states.push(asked);
@@ -160,21 +174,25 @@ fn read_policy(index: &Index, source: &Source, facts: &mut Facts) {
         else {
             return;
         };
-        for (subject, key, at) in owner_comparisons(index, source, node, &class, &mut HashSet::new()) {
-            facts.owner_signs.push(OwnerSign { subject, key, name: format!("{}::{name}", last_part(&class)), at });
+        for (mut sign, by_owner) in user_comparisons(index, source, node, &class, &mut HashSet::new()) {
+            sign.name = format!("{}::{name}", last_part(&class));
+            if by_owner { &mut facts.owner_signs } else { &mut facts.tenant_signs }.push(sign);
         }
     });
 }
 
 /// Follows `$this->update($user, $project)` so a policy method that delegates
 /// to another one is still recognised.
-fn owner_comparisons<'a>(
+///
+/// Returns comparisons of a record's key with the user's id, and with other
+/// values of the user's.
+fn user_comparisons<'a>(
     index: &Index<'a>,
     source: &'a Source,
     node: Node<'a>,
     class: &str,
     visited: &mut HashSet<usize>,
-) -> Vec<(String, String, String)> {
+) -> Vec<(OwnerSign, bool)> {
     let mut found = vec![];
     if !visited.insert(node.id()) {
         return found;
@@ -187,13 +205,56 @@ fn owner_comparisons<'a>(
             None => None,
         };
     }
-    let frame = Frame { source, this: class.to_string(), scope, depth: 0, returned: Some(false) };
+    let frame = Frame {
+        source,
+        this: class.to_string(),
+        scope,
+        depth: 0,
+        function: node,
+        returned: None,
+        hold: Holding::default(),
+    };
     let mut delegates = vec![];
+    // Every other way to a yes has to be about the user's role.
+    let mut returned = vec![];
+    walk(node, &mut |n| {
+        if n.kind() == "return_statement" {
+            returned.push(source.s(n).trim_start_matches("return").trim_matches([' ', ';']).to_string());
+        }
+    });
+    let firm = |n: Node, equal: bool| {
+        let text = source.s(n);
+        let others = returned.iter().all(|r| {
+            ["false", "null"].contains(&r.as_str())
+                || r.contains(text)
+                || is_about_role(r)
+                || r.starts_with("Response::deny")
+        });
+        refused(source, n, Some(false)).is_some_and(|when| {
+            when != equal
+                && settles(source, n, when, &is_about_role)
+                && (others || when)
+                && enclosing_branch(source, n, &is_about_role).is_none()
+        })
+    };
+    let sign = |(subject, key): (String, String), n: Node, equal: bool| OwnerSign {
+        subject,
+        key,
+        name: String::new(),
+        at: source.at(n),
+        firm: firm(n, equal),
+        effect: Effect::Answers,
+        row: None,
+    };
     walk(node, &mut |n| match n.kind() {
         "binary_expression" => {
             let (Some(left), Some(right)) = (field(n, "left"), field(n, "right")) else { return };
             for (a, b) in [(left, right), (right, left)] {
-                found.extend(index.owner_key(&frame, a, b).map(|(subject, key)| (subject, key, source.at(n))));
+                let equal = ["===", "=="].contains(&operator(source, n));
+                match index.owner_key(&frame, a, b) {
+                    Some(pair) => found.push((sign(pair, n, equal), true)),
+                    None => found.extend(index.shared_key(&frame, a, b).map(|pair| (sign(pair, n, equal), false))),
+                }
             }
         }
         _ if is_member_call(n) => {
@@ -207,14 +268,15 @@ fn owner_comparisons<'a>(
             if name == "is"
                 && let Some((record, relation)) = property(source, object)
             {
-                found.push((plain_name(source, record), index::relation_key(&relation), source.at(n)));
+                let key = index::relation_key(&relation);
+                found.push((sign((plain_name(source, record), key), n, true), true));
             }
         }
         _ => {}
     });
     for name in delegates {
         if let Some(method) = index.method(class, &name) {
-            found.extend(owner_comparisons(index, method.source, method.node, class, visited));
+            found.extend(user_comparisons(index, method.source, method.node, class, visited));
         }
     }
     found

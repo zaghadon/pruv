@@ -9,7 +9,7 @@ use crate::scan::syntax::*;
 use std::collections::HashMap;
 use tree_sitter::Node;
 
-const TENANT_TRAITS: [&str; 5] =
+pub const TENANT_TRAITS: [&str; 5] =
     ["BelongsToTenant", "TenantScoped", "BelongsToTeam", "BelongsToOrganization", "HasTenant"];
 const MODEL_PARENTS: [&str; 3] = ["Model", "Authenticatable", "Pivot"];
 
@@ -18,6 +18,7 @@ struct Table {
     fields: Vec<Field>,
     /// Column to the table it points at.
     foreign: HashMap<String, String>,
+    unique: Vec<Vec<String>>,
 }
 
 pub fn read(index: &mut Index, sources: &[Source], facts: &mut Facts) {
@@ -67,11 +68,7 @@ pub fn read(index: &mut Index, sources: &[Source], facts: &mut Facts) {
             .get("getRouteKeyName")
             .and_then(|m| first(m.node, &["string", "encapsed_string"]))
             .and_then(|n| string(source, n));
-        let scopes_itself = index.text_with_traits(class).iter().any(|t| t.contains("addGlobalScope("))
-            || source.text.contains("#[ScopedBy(")
-            || TENANT_TRAITS.iter().any(|t| children_text(source, class.node, "use_declaration").contains(t));
-
-        let Table { fields, foreign } = tables.get(&table).cloned().unwrap_or_default();
+        let Table { fields, foreign, unique } = tables.get(&table).cloned().unwrap_or_default();
         let status = fields.iter().find(|f| is_status_field(&f.name));
         let status_enum = status
             .and_then(|f| casts.get(&f.name))
@@ -94,15 +91,22 @@ pub fn read(index: &mut Index, sources: &[Source], facts: &mut Facts) {
                 .push(format!("{}: no migration creates the table `{table}`, so its columns are unknown.", class.name));
         }
         links.extend(foreign.into_iter().map(|(column, target)| (models.len(), column, target)));
+        let says_final = ["isFinal", "isTerminal", "isSettled", "isFinished", "isClosed"];
+        let final_states = status_enum
+            .and_then(|found| says_final.iter().map(|m| index.cases_where(found, m)).find(|cases| !cases.is_empty()))
+            .unwrap_or_default();
         models.push(RawModel {
+            final_states,
             name: class.name.clone(),
             class: Some(full.clone()),
             table,
             at: source.at(class.node),
             fields,
             states,
-            scopes_itself,
+            scopes: vec![],
+            scope_unread: false,
             route_key,
+            unique,
         });
     }
     for (model, column, table) in links {
@@ -190,6 +194,20 @@ fn read_columns(source: &Source, body: Node, table: &mut Table) {
                 fields.push(Field { name: name.into(), kind, required, references: None, values });
             }
         };
+        // `unique('a')`, `unique(['a', 'b'])`, and `string('a')->unique()`.
+        let columns: Vec<String> = match args.first() {
+            Some(list) if list.kind() == "array_creation_expression" => {
+                elements(source, *list).into_iter().filter_map(|(_, v)| string(source, v)).collect()
+            }
+            _ => name.iter().cloned().collect(),
+        };
+        if (kind == "unique" || kind == "primary" || has("unique")) && !columns.is_empty() {
+            table.unique.push(columns.clone());
+        }
+        if kind == "dropUnique" {
+            let named = |index: &[String]| name.as_ref().is_some_and(|n| n.contains(&index.join("_")));
+            table.unique.retain(|index| *index != columns && !named(index));
+        }
         match kind {
             "id" | "bigIncrements" | "increments" => {
                 push(name.as_deref().unwrap_or("id"), FieldType::Int, false, vec![])
@@ -208,11 +226,15 @@ fn read_columns(source: &Source, body: Node, table: &mut Table) {
                 let listed = args.iter().flat_map(|a| elements(source, *a)).filter_map(|(_, v)| string(source, v));
                 let gone: Vec<String> = args.iter().filter_map(|a| string(source, *a)).chain(listed).collect();
                 fields.retain(|f| !gone.contains(&f.name));
+                table.unique.retain(|index| !index.iter().any(|c| gone.contains(c)));
             }
             "renameColumn" => {
                 if let (Some(from), Some(to)) = (name, args.get(1).and_then(|a| string(source, *a))) {
                     if let Some(target) = table.foreign.remove(&from) {
                         table.foreign.insert(to.clone(), target);
+                    }
+                    for column in table.unique.iter_mut().flatten().filter(|c| **c == from) {
+                        column.clone_from(&to);
                     }
                     if let Some(field) = fields.iter_mut().find(|f| f.name == from) {
                         field.name = to;

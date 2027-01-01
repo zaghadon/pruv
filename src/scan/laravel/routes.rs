@@ -1,6 +1,6 @@
 //! The routes, from every file the application loads them from.
 
-use super::handlers::{Frame, Visited, plain_query};
+use super::handlers::{Frame, Holding, Turned, plain_query, row_of_variable};
 use super::index::*;
 use super::php::*;
 use crate::model::NotRead;
@@ -33,6 +33,8 @@ struct Group {
     takes_key: bool,
     /// `can:update,post` as (`update`, `post`).
     abilities: Vec<(String, Option<String>)>,
+    /// Middleware that may keep users from records, in code the scan does not read.
+    unread: Option<String>,
 }
 
 pub struct Reader<'r, 'a> {
@@ -325,6 +327,29 @@ impl<'a> Reader<'_, 'a> {
                 && short.to_lowercase().contains("auth")
             {
                 *self.unclear.entry(name).or_default() += 1;
+            } else if self.may_guard(&class, &name) {
+                group.unread = Some(format!("the middleware `{name}`"));
+            }
+        }
+    }
+
+    /// Whether a middleware may turn users away from records. The application's own
+    /// does if it can refuse and looks at a record, a key or a permission. Of any
+    /// other, only the name is known.
+    fn may_guard(&self, class: &str, name: &str) -> bool {
+        const FRAMEWORK: [&str; 8] =
+            ["throttle", "guest", "auth.session", "verified", "web", "api", "bindings", "password.confirm"];
+        match self.index.classes.get(class) {
+            Some(own) => {
+                let text = own.source.s(own.node);
+                let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
+                any(&["abort", "403", "404", "deny", "Forbidden", "Exception"])
+                    && any(&["route(", "parameter(", "_id", "Gate::", "can(", "cannot(", "tenant", "team", "::find"])
+            }
+            None => {
+                let words = snake(last_part(name)).replace(['.', '-'], "_");
+                let hints = ["tenant", "tenancy", "team", "permission", "ability", "owner", "owns", "access", "scope"];
+                !FRAMEWORK.contains(&name) && words.split('_').any(|w| hints.contains(&w))
             }
         }
     }
@@ -530,6 +555,7 @@ impl<'a> Reader<'_, 'a> {
             by_session: group.by_session,
             roles: group.roles,
             needs_signature: group.needs_signature,
+            unread_guard: group.unread,
             ..Default::default()
         };
         if group.takes_key {
@@ -562,9 +588,11 @@ impl<'a> Reader<'_, 'a> {
                 Held::Model(model) => {
                     if let Some(name) = names.iter().find(|n| snake(n) == snake(&p.name)) {
                         route.typed_params.push((name.to_string(), model.clone()));
-                        route
-                            .queries
-                            .push(RawQuery { method: "route binding".into(), ..plain_query(source, node, model) });
+                        route.queries.push(RawQuery {
+                            method: "route binding".into(),
+                            row: Some(row_of_variable(source, node, &p.name)),
+                            ..plain_query(source, node, model)
+                        });
                     }
                 }
                 Held::Object(class) if index.method(class, "rules").is_some() => forms.push(class.clone()),
@@ -573,10 +601,17 @@ impl<'a> Reader<'_, 'a> {
             scope.insert(p.name, held);
         }
         for (ability, on) in group.abilities {
+            let row = on.as_ref().map(|o| row_of_variable(source, node, o));
             let model = on.and_then(|o| Some(route.typed_params.iter().find(|(n, _)| *n == o)?.1.clone()));
-            route.add_call(&model.map(|m| format!("{m}Policy::{ability}")).unwrap_or(ability));
+            let rule = model.map(|m| format!("{m}Policy::{ability}")).unwrap_or(ability);
+            route.add_call(&rule);
+            let (class, ability) = rule.split_once("::").unwrap_or(("", &rule));
+            if index.by_short_name(class).is_none_or(|c| index.method(c, ability).is_none()) {
+                route.unread_guard.get_or_insert(format!("`{rule}` ({}:{})", route.file, route.line));
+            }
+            route.gates.push((rule, row));
         }
-        let mut visited = Visited::new();
+        let mut visited = Visited::default();
         for form in forms {
             if let Some(rules) = index.method(&form, "rules") {
                 index.read_form_rules(rules.source, rules.node, &mut route);
@@ -587,12 +622,25 @@ impl<'a> Reader<'_, 'a> {
                     this: form.clone(),
                     scope: scope.clone(),
                     depth: 1,
-                    returned: Some(false),
+                    function: check.node,
+                    returned: Some(Turned {
+                        when: false,
+                        parts: vec![],
+                        refused: None,
+                        by_role: true,
+                        by_status: true,
+                    }),
+                    hold: Holding::default(),
                 };
                 index.read_body(check.node, frame, &mut visited, &mut route);
             }
         }
-        index.read_body(node, Frame { source, this, scope, depth: 0, returned: None }, &mut visited, &mut route);
+        index.read_body(
+            node,
+            Frame { source, this, scope, depth: 0, function: node, returned: None, hold: Holding::default() },
+            &mut visited,
+            &mut route,
+        );
         self.facts.routes.push(route);
     }
 }

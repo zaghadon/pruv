@@ -143,11 +143,27 @@ pub fn parameters<'t>(source: &Source, function: Node<'t>) -> Vec<Parameter<'t>>
         .collect()
 }
 
-/// What the request's fate has to do with an expression. `Some(true)`: it is
-/// turned away when the expression is true, `Some(false)`: when it is false.
-///
-/// `returned` answers the same question about the value of the function around it.
-pub fn refusal(source: &Source, node: Node, returned: Option<bool>) -> Option<bool> {
+/// How a condition turns a request away.
+pub struct Refusal<'t> {
+    /// The value of the expression that does. For an answer, whether it is
+    /// turned around on its way to the caller.
+    pub when: bool,
+    pub leave: Leave<'t>,
+}
+
+pub enum Leave<'t> {
+    /// Throws or aborts, in this block if it has one.
+    Throws(Option<Node<'t>>),
+    /// Leaves the function around it from this block, with a plain `true` or
+    /// with something empty if that is what it returns.
+    Returns { function: Node<'t>, value: Option<bool>, block: Node<'t> },
+    /// The expression is what the function returns, so its caller decides.
+    Answers(Node<'t>),
+}
+
+/// What the request's fate has to do with an expression, as far as its own
+/// function tells.
+pub fn refusal<'t>(source: &Source, node: Node<'t>) -> Option<Refusal<'t>> {
     let mut negated = false;
     let mut current = node;
     loop {
@@ -157,30 +173,70 @@ pub fn refusal(source: &Source, node: Node, returned: Option<bool>) -> Option<bo
             "binary_expression" if ["&&", "||", "and", "or"].contains(&operator(source, parent)) => {}
             "unary_op_expression" if operator(source, parent) == "!" => negated = !negated,
             "function_call_expression" => {
-                return match field(parent, "function").map(|f| source.s(f)) {
-                    Some("abort_if" | "throw_if") => Some(!negated),
-                    Some("abort_unless" | "throw_unless") => Some(negated),
-                    _ => None,
+                let when = match field(parent, "function").map(|f| source.s(f)) {
+                    Some("abort_if" | "throw_if") => !negated,
+                    Some("abort_unless" | "throw_unless") => negated,
+                    _ => return None,
                 };
+                return Some(Refusal { when, leave: Leave::Throws(None) });
             }
             "if_statement" | "else_if_clause" => {
                 let asked = field(parent, "condition") == Some(current);
-                return (asked && field(parent, "body").is_some_and(|b| turns_away(source, b))).then_some(!negated);
+                let leave = turns_away(source, field(parent, "body")?)?;
+                return asked.then_some(Refusal { when: !negated, leave });
             }
-            "return_statement" | "arrow_function" => return returned.map(|r| r != negated),
+            "return_statement" | "arrow_function" => {
+                let function = if parent.kind() == "arrow_function" { parent } else { function_around(parent)? };
+                // The value of `DB::transaction(fn () => ...)` is the value of the function.
+                if let Some((call, "transaction" | "value")) = handed_to(source, function)
+                    && call.parent().is_some_and(|p| p.kind() != "binary_expression")
+                {
+                    current = call;
+                    continue;
+                }
+                return Some(Refusal { when: negated, leave: Leave::Answers(function) });
+            }
             _ => return None,
         }
         current = parent;
     }
 }
 
+/// The value of an expression that turns the request away, for a function whose
+/// answer does so when it is `returned`.
+pub fn refused(source: &Source, node: Node, returned: Option<bool>) -> Option<bool> {
+    let found = refusal(source, node)?;
+    match found.leave {
+        Leave::Answers(_) => returned.map(|r| r != found.when),
+        _ => Some(found.when),
+    }
+}
+
 /// Whether a block does nothing but leave, or ends in an error.
-fn turns_away(source: &Source, body: Node) -> bool {
-    let inside = if body.kind() == "compound_statement" { children(body) } else { vec![body] };
-    let inside: Vec<&str> = inside.into_iter().filter(|n| n.kind() != "comment").map(|n| source.s(n)).collect();
-    let Some(last) = inside.last() else { return false };
-    let fails = last.starts_with("throw") || last.starts_with("abort(");
-    fails || inside.len() == 1 && last.starts_with("return")
+fn turns_away<'t>(source: &Source, block: Node<'t>) -> Option<Leave<'t>> {
+    let inside = if block.kind() == "compound_statement" { children(block) } else { vec![block] };
+    let inside: Vec<Node> = inside.into_iter().filter(|n| n.kind() != "comment").collect();
+    let last = source.s(*inside.last()?);
+    if last.starts_with("throw") || last.starts_with("abort(") {
+        return Some(Leave::Throws(Some(block)));
+    }
+    if inside.len() != 1 || !last.starts_with("return") {
+        return None;
+    }
+    let value = match last.trim_start_matches("return").trim_matches([' ', ';']).to_lowercase().as_str() {
+        "true" => Some(true),
+        "" | "false" | "null" | "[]" => Some(false),
+        _ => None,
+    };
+    Some(Leave::Returns { function: function_around(block).unwrap_or(block), value, block })
+}
+
+/// Whether a block changes records.
+pub fn acts(source: &Source, block: Node) -> bool {
+    let text = source.s(block);
+    ["->update(", "->delete(", "->save(", "->create(", "::create(", "->forceDelete(", "->increment(", "::destroy("]
+        .iter()
+        .any(|w| text.contains(w))
 }
 
 pub fn join(prefix: &str, path: &str) -> String {
@@ -214,7 +270,7 @@ mod tests {
             let mut found = None;
             walk(source.tree.root_node(), &mut |n| {
                 if n.kind() == "binary_expression" && source.s(n) == "$a === $b" {
-                    found = Some(refusal(&source, n, None));
+                    found = Some(refused(&source, n, None));
                 }
             });
             found.unwrap()
