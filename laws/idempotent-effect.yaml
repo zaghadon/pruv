@@ -16,6 +16,14 @@ needs:
 checks:
   sequential-retry: The same request is sent twice with one key. Exactly one record must exist afterwards.
   concurrent-retry: The same request is sent several times at once with one key, in several rounds. Exactly one record per key must exist afterwards. Needs a running server, so it is not evaluated in-process.
+formal:
+  model: Pruv/Creation.lean
+  law: Once
+  says: >-
+    No two stored records were made for one key, for any number of requests in
+    any order, also when they overlap.
+  proved_by:
+    once: The route stores the request's key in a column that a unique index covers.
 does_not_show:
   - Safety when a handler crashes between the effect and the stored response.
   - Effects outside the application's own records, such as a charge at a payment provider.
