@@ -1,0 +1,9 @@
+{
+  "note": "Made-up test users for the Fieldwork app. Test values only.",
+  "actors": [
+    { "alias": "north_dispatcher", "tenant": "north", "role": "dispatcher", "identifier": "dina@north.test", "password": "dina-test-password" },
+    { "alias": "north_tech", "tenant": "north", "role": "technician", "identifier": "tariq@north.test", "password": "tariq-test-password" },
+    { "alias": "north_tech_two", "tenant": "north", "role": "technician", "identifier": "tess@north.test", "password": "tess-test-password" },
+    { "alias": "south_dispatcher", "tenant": "south", "role": "dispatcher", "identifier": "sol@south.test", "password": "sol-test-password" }
+  ]
+}
