@@ -12,7 +12,7 @@ Run on 2027-01-01 with pruv 0.2.0 on macOS (Apple silicon), Node 22, PHP 8.5, Po
 | authz-bench, Next.js | 7 further guards removed, in one build | 7 of 7 caught, nothing else reported |
 | All four apps, unchanged | | no violations, nothing inconclusive |
 
-[CONTRIBUTING.md](../CONTRIBUTING.md#benchmarks) says how to repeat them. authz-bench is a companion benchmark of small multi-tenant apps with labelled bugs, by the same author. CI runs the Lantern and Fieldwork rows on every change.
+[CONTRIBUTING.md](../CONTRIBUTING.md#benchmarks) says how to repeat them. authz-bench is a companion benchmark of small multi-tenant apps with labelled bugs, by the same author. On every change, CI repeats the Lantern and Fieldwork rows and the Next.js part of the authz-bench ones.
 
 ## How to read these
 

@@ -129,7 +129,7 @@ More in [docs/how-it-works.md](docs/how-it-works.md).
 | [Fieldwork](bench/fieldwork), Laravel, teams and policies | 4 | 4 | 0 |
 | [authz-bench](https://github.com/zaghadon/authz-bench), one Laravel and one Next.js app | 24 | 24 | 0 |
 
-pruv was built with these apps in view, so the table shows that it works, not how well it will do on your code. Lantern and Fieldwork run in CI, and you can [run them yourself](CONTRIBUTING.md#benchmarks). [docs/measurements.md](docs/measurements.md) has the details, including what went wrong on first contact with a larger app.
+pruv was built with these apps in view, so the table shows that it works, not how well it will do on your code. Lantern, Fieldwork and the Next.js app run in CI, and you can [run them yourself](CONTRIBUTING.md#benchmarks). [docs/measurements.md](docs/measurements.md) has the details, including what went wrong on first contact with a larger app.
 
 **Not covered yet:** Livewire and Volt components, server actions, the Pages Router, GraphQL, queued jobs, raw SQL, file storage, sign-in with one-time codes or a hosted provider, and data layers other than Prisma and Eloquent. The [full list](docs/usage.md#limits) is longer.
 
