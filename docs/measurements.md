@@ -1,6 +1,6 @@
 # What has been measured
 
-Run on 2027-01-01 with pruv 0.2.0 on macOS (Apple silicon), Node 22, PHP 8.5, PostgreSQL 17 and in-memory SQLite.
+Run on 2027-01-01 with pruv 0.2.0 on macOS (Apple silicon), Node 22, PHP 8.5, PostgreSQL 16 and in-memory SQLite.
 
 | App | What was done | Result |
 | --- | --- | --- |
