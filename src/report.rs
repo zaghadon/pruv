@@ -126,10 +126,10 @@ pub fn build(
     let labels: BTreeSet<String> = binding.routes.iter().map(|r| r.label()).collect();
     Ok(Report {
         pruv: env!("CARGO_PKG_VERSION"),
-        made_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs(),
+        made_at: now()?,
         claim: CLAIM,
         source_sha256: source_digest(root)?,
-        binding_sha256: hex(&Sha256::digest(serde_json::to_vec(binding)?)),
+        binding_sha256: sha256(&serde_json::to_vec(binding)?),
         base_url,
         totals,
         coverage: Coverage {
@@ -165,7 +165,7 @@ fn result(check: &Check, findings: &[Finding]) -> CheckResult {
 }
 
 /// One hash over every scanned file, so a report can be tied to a source tree.
-fn source_digest(root: &Path) -> Result<String> {
+pub fn source_digest(root: &Path) -> Result<String> {
     let mut hash = Sha256::new();
     for file in source_files(root) {
         let bytes = std::fs::read(&file)?;
@@ -175,6 +175,15 @@ fn source_digest(root: &Path) -> Result<String> {
         hash.update(&bytes);
     }
     Ok(hex(&hash.finalize()))
+}
+
+pub fn sha256(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+/// Seconds since 1970.
+pub fn now() -> Result<u64> {
+    Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs())
 }
 
 fn hex(bytes: &[u8]) -> String {
