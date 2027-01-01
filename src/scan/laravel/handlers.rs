@@ -467,7 +467,7 @@ impl<'a> Index<'a> {
                     (done.op, done.method, done.on_loaded_record) = (op, name.to_string(), loaded);
                     let object = field(link.node, "object");
                     done.row = match op {
-                        Op::Read => Some(link.node).filter(|_| FINDS_ONE.contains(&name)).and_then(|n| self.row(f, n)),
+                        Op::Read => FINDS_ONE.contains(&name).then_some(link.node).and_then(|n| self.row(f, n)),
                         _ => object.and_then(|o| self.row(f, o)),
                     };
                     out.written.clone_from(&done.row);
