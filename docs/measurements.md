@@ -7,12 +7,12 @@ Run on 2027-01-01 with pruv 0.2.0 on macOS (Apple silicon), Node 22, PHP 8.5, Po
 | [Lantern](../bench/lantern), Laravel | 12 guards removed, one at a time | 12 of 12 caught by exactly the matching check |
 | Lantern | 1 route declared `must_not_repeat` that does repeat | caught |
 | [Fieldwork](../bench/fieldwork), Laravel | 4 guards removed, one at a time | 4 of 4 caught by exactly the matching checks |
-| authz-bench, Laravel and Next.js | 8 variants with one planted bug each | 8 of 8 caught, no other law reported |
+| [authz-bench](https://github.com/zaghadon/authz-bench) 0.1.0, Laravel and Next.js | 8 variants with one planted bug each | 8 of 8 caught, no other law reported |
 | authz-bench, Laravel | 9 further guards removed, one at a time | 9 of 9 caught by exactly the matching check |
 | authz-bench, Next.js | 7 further guards removed, in one build | 7 of 7 caught, nothing else reported |
 | All four apps, unchanged | | no violations, nothing inconclusive |
 
-[CONTRIBUTING.md](../CONTRIBUTING.md#benchmarks) says how to repeat them. authz-bench is a companion benchmark of small multi-tenant apps with labelled bugs. It is not published yet, so for now only the Lantern and Fieldwork rows can be repeated by others. CI runs those two on every change.
+[CONTRIBUTING.md](../CONTRIBUTING.md#benchmarks) says how to repeat them. authz-bench is a companion benchmark of small multi-tenant apps with labelled bugs, by the same author. CI runs the Lantern and Fieldwork rows on every change.
 
 ## How to read these
 

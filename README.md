@@ -127,7 +127,7 @@ More in [docs/how-it-works.md](docs/how-it-works.md).
 | --- | --- | --- | --- |
 | [Lantern](bench/lantern), Laravel, every customer their own tenant | 12 | 12 | 0 |
 | [Fieldwork](bench/fieldwork), Laravel, teams and policies | 4 | 4 | 0 |
-| authz-bench, one Laravel and one Next.js app | 24 | 24 | 0 |
+| [authz-bench](https://github.com/zaghadon/authz-bench), one Laravel and one Next.js app | 24 | 24 | 0 |
 
 pruv was built with these apps in view, so the table shows that it works, not how well it will do on your code. Lantern and Fieldwork run in CI, and you can [run them yourself](CONTRIBUTING.md#benchmarks). [docs/measurements.md](docs/measurements.md) has the details, including what went wrong on first contact with a larger app.
 

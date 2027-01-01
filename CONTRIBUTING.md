@@ -38,7 +38,33 @@ node bench/mutants.mjs lantern
 node bench/mutants.mjs fieldwork
 ```
 
-`bench/measure.mjs`, `mutants.mjs laravel` and `mutants.mjs next` also need PostgreSQL, pnpm and authz-bench, which is not published yet. Set `AUTHZ_BENCH` to its folder if you have it.
+The others use the apps in [authz-bench](https://github.com/zaghadon/authz-bench). They also need pnpm, PHP's `pdo_pgsql`, and a PostgreSQL server where your user may create databases. Clone authz-bench next to pruv, or set `AUTHZ_BENCH` to its folder:
+
+```bash
+git clone --branch v0.1.0 https://github.com/zaghadon/authz-bench ../authz-bench
+```
+
+```bash
+(cd ../authz-bench/runner && pnpm install)
+```
+
+`measure.mjs` scores pruv against the bugs authz-bench labels. `mutants.mjs` removes further guards from the same apps:
+
+```bash
+node bench/measure.mjs --app laravel-eloquent
+```
+
+```bash
+node bench/measure.mjs --app nextjs-prisma
+```
+
+```bash
+node bench/mutants.mjs laravel
+```
+
+```bash
+node bench/mutants.mjs next
+```
 
 ## Pull requests
 
