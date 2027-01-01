@@ -1,0 +1,33 @@
+{
+  "note": "Test users from authz-bench's seed file. Test values only.",
+  "actors": [
+    {
+      "alias": "acme_admin",
+      "tenant": "acme",
+      "role": "admin",
+      "identifier": "alice@acme.test",
+      "password": "alice-test-password"
+    },
+    {
+      "alias": "acme_member",
+      "tenant": "acme",
+      "role": "member",
+      "identifier": "bob@acme.test",
+      "password": "bob-test-password"
+    },
+    {
+      "alias": "globex_admin",
+      "tenant": "globex",
+      "role": "admin",
+      "identifier": "carol@globex.test",
+      "password": "carol-test-password"
+    },
+    {
+      "alias": "globex_member",
+      "tenant": "globex",
+      "role": "member",
+      "identifier": "dave@globex.test",
+      "password": "dave-test-password"
+    }
+  ]
+}
