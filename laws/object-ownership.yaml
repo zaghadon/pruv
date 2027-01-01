@@ -1,0 +1,23 @@
+id: OBJECT-OWNERSHIP-001
+version: 1
+title: Object ownership
+kind: parameterized
+statement: >-
+  Where the application restricts changes to a record's owner, every route that
+  changes the record enforces that restriction.
+applies_when: >-
+  The code compares a resource's owner key with the current user somewhere (a
+  policy, a guard function, a query), or the binding declares the rule. An owner
+  column on its own is not enough: it may only be an audit field.
+needs:
+  - the owner key, and evidence that ownership is meant to restrict changes
+  - the roles that may act on records they do not own
+  - two test users in one tenant, one of them without such a role
+checks:
+  non-owner-write: A user of the same tenant who neither owns the record nor has a privileged role changes or deletes it. The answer must be a refusal and the record must read back unchanged.
+does_not_show:
+  - That the ownership rule itself is the right rule.
+  - Rules based on role alone, such as "only an admin may cancel".
+maps_to:
+  cwe: [CWE-639, CWE-862]
+  asvs: [v5.0.0-8.2.2, v4.0.3-4.2.1]

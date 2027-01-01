@@ -1,0 +1,25 @@
+id: IDEMPOTENT-EFFECT-001
+version: 2
+title: Idempotent effect
+kind: parameterized
+statement: >-
+  However many times a request with one idempotency key is delivered, its effect
+  is recorded at most once.
+applies_when: >-
+  A route creates a resource and stores or reads an idempotency key, or the
+  binding declares that the same request must not take effect twice
+  (`must_not_repeat`).
+needs:
+  - the resource that stores the key, and the route that creates it
+  - the header or body field that carries the key
+  - a route that lists the created records
+checks:
+  sequential-retry: The same request is sent twice with one key. Exactly one record must exist afterwards.
+  concurrent-retry: The same request is sent several times at once with one key, in several rounds. Exactly one record per key must exist afterwards. Needs a running server, so it is not evaluated in-process.
+does_not_show:
+  - Safety when a handler crashes between the effect and the stored response.
+  - Effects outside the application's own records, such as a charge at a payment provider.
+  - That every possible interleaving is safe. The concurrent check samples a few, so it can miss a race.
+maps_to:
+  cwe: [CWE-837]
+  asvs: [v5.0.0-2.3.4, v4.0.3-11.1.5]

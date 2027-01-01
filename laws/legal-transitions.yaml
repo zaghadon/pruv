@@ -1,0 +1,20 @@
+id: LEGAL-TRANSITIONS-001
+version: 2
+title: Final states are final
+kind: parameterized
+statement: >-
+  A record in a final state accepts no action that would change its state.
+applies_when: >-
+  A resource has a status field, some route moves it into a final state, and
+  another route also writes the status.
+needs:
+  - the status field and its final states
+  - which routes write the status, and to what
+checks:
+  leave-final-state: A record is moved into a final state, then every other state-changing route is called on it. The record must read back unchanged. A route that also creates something must refuse; any other may answer that nothing was left to do.
+does_not_show:
+  - Transitions between states that are not final.
+  - That the inferred final states match what the business intends. Confirm them in the binding.
+maps_to:
+  cwe: [CWE-841]
+  asvs: [v5.0.0-2.3.1, v4.0.3-11.1.1]
