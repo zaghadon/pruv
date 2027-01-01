@@ -1,6 +1,6 @@
 [package]
 name = "pruv"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.90"
 description = "Checks that a Next.js or Laravel app keeps its tenants apart, its owners in charge, its retries single and its final states final."
