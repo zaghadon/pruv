@@ -94,6 +94,27 @@ pruv check path/to/app --base-url http://127.0.0.1:3000     # Next.js
 
 [docs/usage.md](docs/usage.md) covers test users, editing the binding, exit codes for CI and the report.
 
+## Prove it
+
+Tests can't try every moment at which two requests overlap. `pruv prove` writes a model of your app in [Lean](https://lean-lang.org), with a theorem for each law on each route, and has Lean check it. Where a law doesn't follow, it shows the steps that break it:
+
+```console
+$ pruv prove
+
+LEGAL-TRANSITIONS-001  Final states are final
+  RACE             POST /api/v1/work-orders/{workOrder}/finish
+                   writes `done` only from `active`: checked before the write,
+                   with nothing to keep it still (app/Services/WorkOrderLifecycle.php:20)
+                   1. a WorkOrder is `active`, and two requests arrive
+                   2. POST .../finish checks `state` and sees `active`
+                   3. POST .../void makes it `void`
+                   4. the first request goes on and makes it `done`
+```
+
+Every check holds on that app, because they send one request at a time. On a running server, both requests were accepted in about 100 of 150 tries.
+
+The proof is about what pruv read in your source, and it can misread. `pruv verify` proves the laws and also runs the checks, so each theorem's facts are tried on the running code. [docs/proofs.md](docs/proofs.md) says what is proved, what isn't, and what you need to install.
+
 ## The laws
 
 | Law | What pruv tries | CWE |
@@ -115,7 +136,7 @@ source ──scan──▶ binding ──plan──▶ checks ──emit──�
 
 - **The verdict comes from running your code.** Static analysis decides what to try and where to look afterwards. It never decides whether a law is broken.
 - **Every refusal has a positive control.** After the forbidden request is refused, someone who is allowed makes the same request. If that fails too, the refusal proved nothing, and the result is `inconclusive` instead of `held`.
-- **The generated tests are yours.** They are plain `node:test` or PHPUnit files and run without pruv.
+- **The generated tests are yours.** They are plain `node:test` or PHPUnit files and run without pruv. So is the Lean project.
 
 More in [docs/how-it-works.md](docs/how-it-works.md).
 
@@ -128,6 +149,8 @@ More in [docs/how-it-works.md](docs/how-it-works.md).
 | [Lantern](bench/lantern), Laravel, every customer their own tenant | 12 | 12 | 0 |
 | [Fieldwork](bench/fieldwork), Laravel, teams and policies | 4 | 4 | 0 |
 | [authz-bench](https://github.com/zaghadon/authz-bench), one Laravel and one Next.js app | 24 | 24 | 0 |
+
+For proofs the question is the other way round: can a broken app be proved right? With the same faults planted, no law that a fault breaks was still proved.
 
 pruv was built with these apps in view, so the table shows that it works, not how well it will do on your code. Lantern, Fieldwork and the Next.js app run in CI, and you can [run them yourself](CONTRIBUTING.md#benchmarks). [docs/measurements.md](docs/measurements.md) has the details, including what went wrong on first contact with a larger app.
 

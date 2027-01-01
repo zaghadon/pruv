@@ -2,6 +2,14 @@
 
 Notable changes to pruv. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Until 1.0, a minor version may change the format of `pruv.json`.
 
+## [Unreleased]
+
+- **`pruv prove`** writes a model of the app in Lean, with a theorem for each law on each route, and has Lean check it. Where a law does not follow, it shows the steps that break it, including races that no test tries. It needs Lean. See [docs/proofs.md](docs/proofs.md).
+- **`pruv verify`** proves the laws, runs the checks, and puts both on one record, `pruv-manifest.json`.
+- **`vouch`** on a route in `pruv.json` stands in for a guard that the scan cannot see.
+- The scan takes final states from a method such as `isFinal()` on the status enum, where there is one.
+- The scan reads what a global scope does, follows `withoutGlobalScopes`, and no longer takes `where('status', '!=', 'void')` for a route that accepts `void`.
+
 ## [0.2.0] - 2027-01-01
 
 The first public release.

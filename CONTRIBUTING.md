@@ -4,7 +4,7 @@
 
 **A fact the scan got wrong.** Run `pruv scan` on your app and compare `pruv.json` with the code. If a route, owner, tenant key or state is wrong or missing, [open an issue](https://github.com/zaghadon/pruv/issues/new/choose) with a few lines of source that show the pattern. Please rewrite them with made-up names: don't paste code you can't share, and never paste real credentials or customer data.
 
-The worst bug pruv can have is a check that says `held` when the app is broken. Those come first.
+The worst bug pruv can have is a check that says `held`, or a law that comes out `proved`, when the app is broken. Those come first.
 
 ## Build and test
 
@@ -67,6 +67,26 @@ node bench/mutants.mjs next
 ```
 
 CI runs the two Next.js ones.
+
+### Proofs
+
+These need [Lean](https://lean-lang.org/install), on the path or named by `PRUV_LEAN`.
+
+```bash
+cd lean && lake build
+```
+
+```bash
+node bench/proofs.mjs
+```
+
+```bash
+node bench/races.mjs
+```
+
+The first checks the library. The second plants every fault in the source and requires that no broken law is still proved; it reads source only. The third tries a race that Lean finds on a running Laravel app.
+
+A change to what a proof may rest on needs a case in `tests/prove.rs`: the guard as it should be, and a version that looks fine and isn't.
 
 ## Pull requests
 
