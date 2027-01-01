@@ -27,3 +27,27 @@ Run on 2027-01-01 with pruv 0.2.0 on macOS (Apple silicon), Node 22, PHP 8.5, Po
 These are fixed. Expect others like them.
 
 **The parallel check can miss a race.** A single burst missed a real one in up to 6 of 16 tries. pruv now sends eight bursts, which caught that race in 40 of 40 (measured in December 2026). A narrower race could still slip through.
+
+## Proofs
+
+Run on 2027-01-01 with Lean 4.37.1, on the scanner that `pruv prove` uses.
+
+**Can a broken app be proved right?** [bench/proofs.mjs](../bench/proofs.mjs) plants the faults above in the source and proves the app again, once with the binding from before the fault and once with a fresh scan.
+
+| App | Unchanged | Laws that the faults break | Still proved |
+| --- | --- | --- | --- |
+| Lantern | 12 proved, 3 races, 1 open | 13 | 0 |
+| Fieldwork | 14 proved, 3 races | 14 | 0 |
+| authz-bench, Laravel | 15 proved | 9 | 0 |
+| authz-bench, Next.js | 15 proved | 7 | 0 |
+
+41 of the 43 came out as broken or as a race, with the binding from before. The other two have no theorem in either case. A fresh scan of a broken app can lose sight of a law altogether, because nothing shows any more that the records are private. That happened with 5 of them, which is a reason to commit `pruv.json`.
+
+The first run of this benchmark proved 11 broken laws: the scan took any global scope for a tenant scope, without reading it. Trying to fool it by hand turned up four more, such as a guard inside an `if`. Later, seven ways to place a check where it stops nothing still passed: in a helper that only returns, after the write, inside a `try` that catches it, on another record. These are fixed, and `tests/prove.rs` now holds more than 60 ways to weaken a guard that must not pass. Expect others like them, and use `pruv verify`, which also runs the code.
+
+**Are the races real?** [bench/races.mjs](../bench/races.mjs) starts Fieldwork with eight PHP workers and sends `finish` and `void` for the same work order at once.
+
+| | Checks | Model | Both requests accepted |
+| --- | --- | --- | --- |
+| As written | all held | race | 98 to 118 of 150, in five runs |
+| With the state asked for in the write | all held | proved | 0 of 600, in five runs |
