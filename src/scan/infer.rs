@@ -42,7 +42,9 @@ const UNFINISHED: [&str; 8] = ["hold", "held", "open", "draft", "active", "revie
 /// Fields of a sign-in request that a fixed value cannot fill.
 const ONE_TIME: [&str; 5] = ["otp", "code", "captcha", "ticket", "challenge"];
 
-pub fn bind(stack: Stack, facts: Facts) -> Binding {
+/// `intent` is a binding that a person has corrected. What it says about tenants,
+/// owners and final states then stands, and only the rest is read from the source.
+pub fn bind(stack: Stack, facts: Facts, intent: Option<&Binding>) -> Binding {
     let mut questions = facts.questions.clone();
     let principal = find_principal(&facts);
     let mut tenant = find_tenant(&facts, principal.as_deref());
@@ -59,6 +61,12 @@ pub fn bind(stack: Stack, facts: Facts) -> Binding {
             resource.tenant_key = access.private_key();
         }
     }
+    if let Some(intent) = intent {
+        tenant = intent.tenant.clone();
+        for resource in &mut resources {
+            resource.tenant_key = intent.resource(&resource.name).and_then(|r| r.tenant_key.clone());
+        }
+    }
     ask_about_tenant(tenant.as_ref(), principal.as_deref(), &facts, &mut questions);
 
     let personal = tenant.as_ref().is_some_and(|t| Some(&t.model) == principal.as_ref());
@@ -67,6 +75,26 @@ pub fn bind(stack: Stack, facts: Facts) -> Binding {
     }
     for resource in &mut resources {
         finish_status(resource, &routes, &facts);
+        if let Some(meant) = intent.and_then(|i| i.resource(&resource.name)) {
+            keep_intent(resource, meant);
+        }
+    }
+    for (raw, route) in facts.routes.iter().zip(&mut routes) {
+        route.status_checks = status_checks(raw, route, &facts, &resources);
+        for model in &facts.models {
+            route.owner_checks.extend(weigh_checks(raw, model, &owner_keys(model, principal.as_deref()), &facts));
+        }
+        route.owner_checks.dedup();
+        for (resource, model) in resources.iter().zip(&facts.models) {
+            let Some(key) = &resource.tenant_key else { continue };
+            let signs = (raw.tenant_guards.as_slice(), facts.tenant_signs.as_slice());
+            route.tenant_checks.extend(firm_signs(raw, model, &[key], signs, &facts));
+        }
+        if let Some(meant) = intent.and_then(|i| i.routes.iter().find(|r| r.label() == route.label())) {
+            route.params.clone_from(&meant.params);
+            route.must_not_repeat = meant.must_not_repeat;
+            route.vouch.clone_from(&meant.vouch);
+        }
     }
     let privileged = privileged_roles(&facts, &resources, &routes, &mut questions);
     let login = find_login(&facts, &mut questions);
@@ -83,7 +111,10 @@ pub fn bind(stack: Stack, facts: Facts) -> Binding {
         version: BINDING_VERSION,
         stack,
         tenant,
-        principal: principal.map(|model| Principal { model, class, privileged_roles: privileged }),
+        principal: match intent {
+            Some(intent) => intent.principal.clone(),
+            None => principal.map(|model| Principal { model, class, privileged_roles: privileged }),
+        },
         login,
         resources,
         routes,
@@ -248,6 +279,78 @@ fn owner_checks(raw: &RawRoute, model: &RawModel, keys: &[&str], facts: &Facts) 
     found
 }
 
+/// The comparisons that every request of a route meets, and that turn away
+/// everyone they do not name.
+fn firm_signs(
+    raw: &RawRoute,
+    model: &RawModel,
+    keys: &[&str],
+    (guards, signs): (&[OwnerSign], &[OwnerSign]),
+    facts: &Facts,
+) -> Vec<OwnerCheck> {
+    let about = |subject: &str| model_for(subject, &facts.models).is_some_and(|m| m.name == model.name);
+    let is_it = |s: &OwnerSign, g: &String| *g == s.name || !g.contains("::") && s.name.rsplit("::").next() == Some(g);
+    let counts = |s: &&OwnerSign| {
+        let (file, line) = s.at.rsplit_once(':').unwrap_or((&s.at, ""));
+        let line: usize = line.parse().unwrap_or(0);
+        // In the handler itself, and before it changes anything.
+        let changed = |q: &RawQuery| matches!(q.op, Op::Update | Op::Delete) && q.file == file && q.line < line;
+        let here = s.name == raw.method && file == raw.file && !raw.queries.iter().any(changed);
+        match s.effect {
+            Effect::Answers => raw.gates.iter().any(|(g, _)| is_it(s, g)),
+            Effect::Returns => here,
+            Effect::Throws => here || raw.sure_calls.contains(&s.name),
+        }
+    };
+    // Each record of this model that the route loads without a limit needs the check.
+    let limited =
+        |q: &RawQuery| !q.mine.is_empty() || !q.unscoped && model.scopes.iter().any(|s| keys.contains(&s.as_str()));
+    let loaded: BTreeSet<&String> = raw
+        .queries
+        .iter()
+        .filter(|q| q.model == model.name && q.op != Op::Create && !q.on_loaded_record && !limited(q))
+        .filter_map(|q| q.row.as_ref())
+        .collect();
+    let found: Vec<(&OwnerSign, Vec<&String>)> = guards
+        .iter()
+        .chain(signs.iter().filter(counts))
+        .filter(|s| s.firm && about(&s.subject) && keys.contains(&s.key.as_str()))
+        .map(|s| {
+            let asked = raw.gates.iter().filter(|(g, _)| s.effect == Effect::Answers && is_it(s, g));
+            (s, s.row.iter().chain(asked.filter_map(|(_, row)| row.as_ref())).collect())
+        })
+        .collect();
+    let followed = found.iter().any(|(_, rows)| !rows.is_empty());
+    let all = loaded.iter().all(|row| found.iter().any(|(_, rows)| rows.contains(row)));
+    found
+        .iter()
+        .filter(|_| all || !followed && loaded.len() < 2)
+        .map(|(s, _)| OwnerCheck { resource: model.name.clone(), key: s.key.clone(), at: s.at.clone(), firm: true })
+        .collect()
+}
+
+/// The same checks for a proof, which can only rest on the firm ones.
+fn weigh_checks(raw: &RawRoute, model: &RawModel, keys: &[&str], facts: &Facts) -> Vec<OwnerCheck> {
+    let check = |key: &str, at: String, firm| OwnerCheck { resource: model.name.clone(), key: key.into(), at, firm };
+    let mut found = firm_signs(raw, model, keys, (&raw.owner_guards, &facts.owner_signs), facts);
+    // A filter counts if no lookup of these records goes without it.
+    let lookups: Vec<&RawQuery> =
+        raw.queries.iter().filter(|q| q.model == model.name && q.op != Op::Create && !q.on_loaded_record).collect();
+    for key in keys {
+        let by_owner =
+            |q: &&RawQuery| q.owner_filters.iter().any(|f| f == "*user" || f == key) && !q.mine.is_empty() && !q.opaque;
+        if let Some(first) = lookups.first().filter(|_| lookups.iter().all(by_owner)) {
+            found.push(check(key, format!("{}:{}", first.file, first.line), true));
+        }
+    }
+    for (key, guard) in owner_checks(raw, model, keys, facts) {
+        if !found.iter().any(|f| f.key == key) {
+            found.push(check(&key, guard.at, false));
+        }
+    }
+    found
+}
+
 // ------------------------------------------------------------------ resources
 
 fn resource(model: &RawModel, tenant: Option<&Tenant>, principal: Option<&str>, facts: &Facts) -> Resource {
@@ -267,6 +370,7 @@ fn resource(model: &RawModel, tenant: Option<&Tenant>, principal: Option<&str>, 
         tenant_key: tenant.filter(|t| has(&t.key)).map(|t| t.key.clone()),
         ownership,
         idempotency_key: model.fields.iter().map(|f| &f.name).find(|n| n.contains("idempoten")).cloned(),
+        key_index: model.unique.iter().find(|i| i.iter().any(|c| c.contains("idempoten"))).cloned().unwrap_or_default(),
         status,
         fields: model.fields.clone(),
     }
@@ -331,8 +435,11 @@ fn finish_status(resource: &mut Resource, routes: &[Route], facts: &Facts) {
             status.states.push(state.clone());
         }
     }
+    let named = facts.models.iter().find(|m| m.name == resource.name).map(|m| &m.final_states);
     // Without a single guard there is no sign of a lifecycle to enforce.
-    if !accepted.is_empty() {
+    if let Some(named) = named.filter(|n| !n.is_empty()) {
+        status.final_states.clone_from(named);
+    } else if !accepted.is_empty() {
         let left = |s: &String| facts.left_states.iter().any(|l| l.subject == resource.name && l.state == *s);
         let unfinished = |s: &str| snake(s).split('_').any(|w| UNFINISHED.contains(&w) || w.ends_with("ing"));
         status.final_states =
@@ -354,6 +461,14 @@ fn outline(raw: &RawRoute, facts: &Facts) -> Route {
         roles: raw.roles.clone(),
         needs_signature: raw.needs_signature,
         must_not_repeat: false,
+        vouch: BTreeMap::new(),
+        status_checks: vec![],
+        status_unclear: false,
+        owner_checks: vec![],
+        tenant_checks: vec![],
+        unread_guard: raw.unread_guard.clone(),
+        stores_sent_key: !raw.key_values.is_empty() && raw.key_values.iter().all(|k| *k),
+        takes_lock: raw.may_lock || !raw.locks.is_empty(),
         params: path_params(raw, facts),
         body: vec![],
         headers: raw.headers.clone(),
@@ -373,6 +488,8 @@ fn outline(raw: &RawRoute, facts: &Facts) -> Route {
                 line: q.line,
                 file: q.file.clone(),
                 names_tenant: None,
+                limited: false,
+                by_key: q.filters.iter().any(|f| f.contains("idempoten")),
             })
             .collect(),
     }
@@ -407,6 +524,10 @@ fn fill(route: &mut Route, raw: &RawRoute, facts: &Facts, personal: bool, resour
         }
         out
     };
+    // `update($request->validated())` with a `status` among the rules names no state.
+    let takes_status = raw.body.iter().any(|b| is_status_field(&snake(&b.name))) && !route.updates.is_empty();
+    route.status_unclear =
+        raw.status_from_request || raw.status_unclear || takes_status && raw.status_writes.is_empty();
     route.writes_status = statuses(&raw.status_writes);
     route.requires_status = statuses(&raw.status_accepts);
 
@@ -440,8 +561,13 @@ fn fill(route: &mut Route, raw: &RawRoute, facts: &Facts, personal: bool, resour
         let model = facts.models.iter().find(|m| m.name == q.model);
         let key = resources.iter().find(|r| r.name == q.model).and_then(|r| r.tenant_key.as_ref());
         let checked_later = personal && raw.owner_guards.iter().any(|g| g.subject == q.model);
+        let scoped = |found: &dyn Fn(&RawModel) -> bool| !q.unscoped && model.is_some_and(found);
+        query.limited = key
+            .is_some_and(|key| q.mine.iter().any(|f| f == "*user" || f == key) || scoped(&|m| m.scopes.contains(key)));
         query.names_tenant = key.and_then(|key| {
-            if model.is_some_and(|m| m.scopes_itself) || q.filters.iter().any(|f| f == "*user" || f.contains(key)) {
+            if scoped(&|m| m.scope_unread || m.scopes.contains(key))
+                || q.filters.iter().any(|f| f == "*user" || f.contains(key))
+            {
                 Some(true)
             } else if q.opaque || q.op == Op::Create || q.on_loaded_record || checked_later {
                 None
@@ -450,6 +576,83 @@ fn fill(route: &mut Route, raw: &RawRoute, facts: &Facts, personal: bool, resour
             }
         });
     }
+}
+
+/// Takes over what a person may have corrected about a resource.
+fn keep_intent(resource: &mut Resource, meant: &Resource) {
+    resource.idempotency_key.clone_from(&meant.idempotency_key);
+    resource.ownership.clone_from(&meant.ownership);
+    if let (Some(status), Some(meant)) = (&mut resource.status, &meant.status) {
+        status.final_states.clone_from(&meant.final_states);
+        // States the source no longer names still have a place in the model.
+        for state in meant.states.iter().chain(&meant.final_states) {
+            if !status.states.contains(state) {
+                status.states.push(state.clone());
+            }
+        }
+    }
+}
+
+/// For each record whose status a route writes, the check that decides whether it
+/// may. A check that nothing can come behind counts alone: what another one saw
+/// a moment earlier may no longer be true.
+fn status_checks(raw: &RawRoute, route: &Route, facts: &Facts, resources: &[Resource]) -> Vec<StatusCheck> {
+    let target = route.params.last().and_then(|p| p.resource.clone());
+    let about = |subject: &str| model_for(subject, &facts.models).map(|m| m.name.clone()).or(target.clone());
+    let mut found = vec![];
+    for resource in resources {
+        let Some(status) = &resource.status else { continue };
+        let is_this = |subject: &str| about(subject).as_ref() == Some(&resource.name);
+        let writes: Vec<&StateWrite> = raw.state_writes.iter().filter(|w| is_this(&w.subject)).collect();
+        let (checks, others): (Vec<&StateCheck>, Vec<&StateCheck>) =
+            raw.state_checks.iter().partition(|c| is_this(&c.subject));
+        let mut note = |accepts: Vec<String>, how: Timing, check: &StateCheck| {
+            let (at, beside) = (check.at.clone(), check.beside.clone());
+            found.push(StatusCheck { resource: resource.name.clone(), accepts, how, at, beside });
+        };
+        if writes.is_empty() {
+            continue;
+        }
+        if checks.is_empty() {
+            // A parcel that arrives once closes its order once. Whether it does
+            // is beyond the scan, but it is not the same as no check.
+            if let Some(other) = others.iter().find(|c| writes.iter().all(|w| c.reaches(w))) {
+                let how = Timing::OfAnother(about(&other.subject).unwrap_or(other.subject.clone()));
+                note(vec![], how, other);
+            }
+            continue;
+        }
+        let holds = |c: &StateCheck, w: &StateWrite| match c.hold {
+            Hold::InWrite => true,
+            Hold::Locked(transaction) => w.transaction == Some(transaction),
+            _ => false,
+        };
+        // The states that some of these checks let through.
+        let accepted = |used: &[&StateCheck]| -> Vec<String> {
+            let named = |refuses: bool| -> Vec<&String> {
+                used.iter().filter(|c| c.refuses == refuses).flat_map(|c| &c.states).collect()
+            };
+            let (let_in, turned_away) = (named(false), named(true));
+            let passes = |s: &&String| if let_in.is_empty() { !turned_away.contains(s) } else { let_in.contains(s) };
+            status.states.iter().filter(passes).cloned().collect()
+        };
+        let firm: Vec<Vec<&StateCheck>> = writes
+            .iter()
+            .map(|w| checks.iter().filter(|c| c.decides(w) && holds(c, w)).copied().collect::<Vec<_>>())
+            .collect();
+        if firm.iter().all(|f| !f.is_empty()) {
+            let passes: Vec<Vec<String>> = firm.iter().map(|f| accepted(f)).collect();
+            let accepts = status.states.iter().filter(|s| passes.iter().any(|p| p.contains(s))).cloned().collect();
+            let how = if firm[0][0].hold == Hold::InWrite { Timing::InWrite } else { Timing::Locked };
+            note(accepts, how, firm[0][0]);
+            continue;
+        }
+        let locked = raw.may_lock || raw.locks.iter().any(|(model, _)| *model == resource.name);
+        let plain = |c: &&StateCheck| c.hold == Hold::Free && writes.iter().all(|w| c.decides(w));
+        let how = if locked || !checks.iter().all(plain) { Timing::Unclear } else { Timing::BeforeWrite };
+        note(accepted(&checks), how, checks[0]);
+    }
+    found
 }
 
 /// `/projects/{id}` names a Project because of the segment before it;
