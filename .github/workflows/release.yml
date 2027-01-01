@@ -1,0 +1,91 @@
+# Pushing a version tag builds the binaries and publishes them as a GitHub release.
+# CONTRIBUTING.md has the steps.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - { os: macos-15, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: The tag must match Cargo.toml and the changelog
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0)).packages[0].version')
+          test "$GITHUB_REF_NAME" = "v$version"
+          grep -q "^## \[$version\]" CHANGELOG.md
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy musl-tools
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+      - run: cargo test --release --locked --target "$TARGET"
+      - run: cargo build --release --locked --target "$TARGET"
+      - name: Package
+        run: |
+          name="pruv-$TARGET"
+          mkdir "$name"
+          cp "target/$TARGET/release/pruv" README.md CHANGELOG.md LICENSE "$name/"
+          node scripts/third-party-licenses.mjs "$TARGET" > "$name/THIRD-PARTY-LICENSES.txt"
+          tar czf "$name.tar.gz" "$name"
+      - name: The packaged binary must run
+        run: |
+          mkdir unpacked && tar xzf "pruv-$TARGET.tar.gz" -C unpacked
+          pruv="unpacked/pruv-$TARGET/pruv"
+          test "$("$pruv" --version)" = "pruv ${GITHUB_REF_NAME#v}"
+          "$pruv" scan tests/fixtures/clinic -o scan.json --force
+          grep -q '"stack": "nextjs-prisma"' scan.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pruv-${{ matrix.target }}
+          path: pruv-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum pruv-*.tar.gz | tee SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/pruv-*.tar.gz
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## \[/ { on = index($0, "[" v "]") } on && !/^## \[/' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "pruv ${GITHUB_REF_NAME#v}" --notes-file notes.md
