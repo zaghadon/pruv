@@ -12,11 +12,18 @@ use std::sync::LazyLock;
 use tree_sitter::Node;
 
 const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
-const MAX_CALL_DEPTH: usize = 3;
+const MAX_CALL_DEPTH: usize = 12;
 
 static SIGN_IN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(auth|currentUser|validateRequest|(get|require|with|load|fetch|ensure|assert|verify|check)\w*(user|auth|session|principal|login)\w*)$").unwrap()
 });
+static RULE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(can|may|allow|permit|is_?allowed|owns|has_?access|belongs|authorize|check_?(access|permission))")
+        .unwrap()
+});
+static FOR_UPDATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bfor\s+(no\s+key\s+)?update\b").unwrap());
+static LOCKED_TABLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\bfrom\s+["`\[]?(?:\w+["`\]]?\.["`\[]?)?(\w+)"#).unwrap());
 static BODY_READER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)json|body|parse|valid").unwrap());
 
 pub fn detect(root: &Path) -> bool {
@@ -34,6 +41,7 @@ pub fn scan(root: &Path, files: &[PathBuf]) -> Result<Facts> {
     for file in schema {
         read_schema(root, file, &mut facts, &mut enums)?;
     }
+    drop_missing_indexes(root, &mut facts);
     for model in &mut facts.models {
         for field in &model.fields {
             if is_status_field(&field.name) && !field.values.is_empty() {
@@ -108,6 +116,8 @@ fn read_schema(root: &Path, file: &Path, facts: &mut Facts, enums: &mut HashMap<
     static RELATION: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\s*\w+\s+(\w+)\??\s+@relation\(.*?fields:\s*\[\s*(\w+)\s*\]").unwrap());
     static TABLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"@@map\("([^"]+)"\)"#).unwrap());
+    static INDEX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"@@(?:unique|id)\((?:fields:\s*)?\[([^\]]+)\]").unwrap());
     static COLUMN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\w+)\s+(\w+)(\[\])?(\?)?(.*)$").unwrap());
 
     let lines: Vec<&str> = text.lines().collect();
@@ -144,6 +154,9 @@ fn read_schema(root: &Path, file: &Path, facts: &mut Facts, enums: &mut HashMap<
                 model.table = found[1].to_string();
             }
             if code.trim_start().starts_with("@@") {
+                if let Some(found) = INDEX.captures(code) {
+                    model.unique.push(found[1].split(',').map(|c| snake(c.trim())).collect());
+                }
                 continue;
             }
             let Some(found) = COLUMN.captures(code) else { continue };
@@ -160,6 +173,9 @@ fn read_schema(root: &Path, file: &Path, facts: &mut Facts, enums: &mut HashMap<
                 _ if !values.is_empty() => FieldType::Text,
                 _ => continue, // a relation
             };
+            if rest.contains("@unique") || rest.contains("@id") {
+                model.unique.push(vec![snake(column)]);
+            }
             let has_default = rest.contains("@default") || rest.contains("@updatedAt");
             model.fields.push(Field {
                 name: snake(column),
@@ -182,6 +198,51 @@ fn read_schema(root: &Path, file: &Path, facts: &mut Facts, enums: &mut HashMap<
     Ok(())
 }
 
+/// The database is built from the migrations. A unique index that the schema
+/// declares and no migration creates is not there.
+fn drop_missing_indexes(root: &Path, facts: &mut Facts) {
+    static CREATED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)CREATE\s+UNIQUE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?(\w+)["`]?\s+ON\s+(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?\s*\(([^)]*)\)\s*(WHERE)?"#).unwrap()
+    });
+    static ADDED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)ALTER\s+TABLE\s+(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?\s+ADD\s+(?:CONSTRAINT\s+["`]?(\w+)["`]?\s+)?UNIQUE[^(]*\(([^)]*)\)"#).unwrap()
+    });
+    static DROPPED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)DROP\s+(?:INDEX|CONSTRAINT)\s+(?:IF\s+EXISTS\s+)?(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?"#)
+            .unwrap()
+    });
+    let mut files: Vec<PathBuf> = walkdir::WalkDir::new(root.join("prisma/migrations"))
+        .into_iter()
+        .filter_map(|e| Some(e.ok()?.into_path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "sql"))
+        .collect();
+    if files.is_empty() {
+        return; // `prisma db push` builds the database from the schema itself.
+    }
+    files.sort();
+    let columns =
+        |list: &str| -> Vec<String> { list.split(',').map(|c| snake(c.trim().trim_matches(['"', '`']))).collect() };
+    let mut there: Vec<(String, String, Vec<String>)> = vec![];
+    for file in files {
+        let sql = std::fs::read_to_string(file).unwrap_or_default();
+        for statement in sql.split(';') {
+            if let Some(made) = CREATED.captures(statement).filter(|c| c.get(4).is_none()) {
+                there.push((made[1].to_string(), made[2].to_string(), columns(&made[3])));
+            } else if let Some(made) = ADDED.captures(statement) {
+                let name = made.get(2).map(|m| m.as_str().to_string()).unwrap_or_default();
+                there.push((name, made[1].to_string(), columns(&made[3])));
+            }
+            for gone in DROPPED.captures_iter(statement) {
+                there.retain(|(name, _, _)| *name != gone[1]);
+            }
+        }
+    }
+    for model in &mut facts.models {
+        let table = &model.table;
+        model.unique.retain(|index| there.iter().any(|(_, t, c)| t == table && c == index));
+    }
+}
+
 // ------------------------------------------------------------------ code
 
 #[derive(Clone, Copy)]
@@ -197,6 +258,35 @@ struct Index<'a> {
     /// `Status.OPEN` or `OPEN` to its string.
     constants: HashMap<String, String>,
     models: Vec<String>,
+    /// Table to model.
+    tables: HashMap<String, String>,
+}
+
+/// Where a function runs.
+#[derive(Clone, Default)]
+struct Place {
+    transaction: Option<usize>,
+    /// The calls that led here.
+    trail: Vec<Spot>,
+    /// Variables that hold a value of the signed-in user's, such as their team.
+    mine: HashSet<String>,
+    /// Variables that hold the request's idempotency key.
+    keys: HashSet<String>,
+    /// The function is only called under some condition, other than a role.
+    sometimes: bool,
+    /// The innermost parts of the callers that may be skipped, such as the body
+    /// of an `if`. These count roles too: final states bind everyone.
+    within: Vec<Part>,
+    /// The `try` bodies of the callers that swallow what is thrown.
+    caught: Vec<Part>,
+    /// A caller may have answered with a record before it got here.
+    answered: bool,
+    /// Which record each variable holds, or belongs to.
+    rows: HashMap<String, String>,
+    /// Variables that hold a record read from the database, and what keeps it still.
+    loaded: HashMap<String, Hold>,
+    /// Where the function starts.
+    start: usize,
 }
 
 const FUNCTION_KINDS: [&str; 4] =
@@ -209,6 +299,7 @@ impl<'a> Index<'a> {
             schemas: HashMap::new(),
             constants: HashMap::new(),
             models: models.iter().map(|m| m.name.clone()).collect(),
+            tables: models.iter().map(|m| (m.table.to_lowercase(), m.name.clone())).collect(),
         };
         for (name, values) in enums {
             for value in values {
@@ -318,11 +409,11 @@ impl<'a> Index<'a> {
                     signed_in: wrapper.is_some_and(|w| SIGN_IN.is_match(&w) || w.to_lowercase().contains("auth")),
                     ..Default::default()
                 };
-                let mut visited = HashSet::new();
+                let mut visited = Visited::default();
                 self.read_function(
                     Function { source, node: function },
                     HashSet::new(),
-                    0,
+                    Place::default(),
                     &mut visited,
                     &mut route,
                     facts,
@@ -335,25 +426,72 @@ impl<'a> Index<'a> {
     fn read_function(
         &self,
         function: Function<'a>,
-        mut bodies: HashSet<String>,
-        depth: usize,
-        visited: &mut HashSet<usize>,
+        bodies: HashSet<String>,
+        place: Place,
+        visited: &mut Visited,
         route: &mut RawRoute,
         facts: &mut Facts,
     ) {
-        if !visited.insert(function.node.id()) {
-            return;
-        }
+        let place = Place { start: function.node.start_byte(), ..place };
+        let mut read = |visited: &mut Visited, route: &mut RawRoute| {
+            self.read_nodes(function, bodies.clone(), place.clone(), visited, route, facts);
+        };
+        visited.read(function.node.id(), "", route, &mut read);
+    }
+
+    fn read_nodes(
+        &self,
+        function: Function<'a>,
+        mut bodies: HashSet<String>,
+        mut place: Place,
+        visited: &mut Visited,
+        route: &mut RawRoute,
+        facts: &mut Facts,
+    ) {
         let source = function.source;
         let params = parameter_names(source, function.node);
         let Some(body) = field(function.node, "body") else { return };
 
         let mut nodes = Vec::new();
         walk(body, &mut |n| nodes.push(n));
+        let mut loaded = std::mem::take(&mut place.loaded);
         for node in nodes {
             match node.kind() {
                 "variable_declarator" => {
                     let (Some(name), Some(value)) = (field(node, "name"), field(node, "value")) else { continue };
+                    let names_in = |n: Node<'a>| if n.kind() == "identifier" { vec![n] } else { children(n) };
+                    let called = field(unwrap(value), "function").map(|f| source.s(f)).unwrap_or("");
+                    let from_me = name.kind() == "object_pattern"
+                        && (SIGN_IN.is_match(called) || is_user(source, unwrap(value), &bodies));
+                    let (mine, key) = (
+                        from_me || is_mine(source, value, &place.mine, &bodies),
+                        is_request_key(source.s(value), &place.keys),
+                    );
+                    for n in names_in(name) {
+                        let text = source.s(n).to_string();
+                        if mine {
+                            place.mine.insert(text.clone())
+                        } else {
+                            place.mine.remove(&text)
+                        };
+                        if key {
+                            place.keys.insert(text)
+                        } else {
+                            place.keys.remove(&text)
+                        };
+                    }
+                    let hold = self.read_under(source, value, &place, route);
+                    for n in names_in(name) {
+                        let text = source.s(n).to_string();
+                        let plain = matches!(name.kind(), "identifier" | "array_pattern");
+                        let row = self.row(source, value, &place).filter(|_| plain);
+                        let row = row.unwrap_or_else(|| format!("{text}@{}:{}", source.rel, node.start_byte()));
+                        place.rows.insert(text.clone(), row);
+                        match hold {
+                            Some(hold) => loaded.insert(text, hold),
+                            None => loaded.remove(&text),
+                        };
+                    }
                     if !self.is_body(source, value, &params, &bodies, route) {
                         continue;
                     }
@@ -375,6 +513,20 @@ impl<'a> Index<'a> {
                         }
                     }
                 }
+                // let order; ... order = await db.order.findFirst(...)
+                "assignment_expression" => {
+                    let (Some(left), Some(right)) = (field(node, "left"), field(node, "right")) else { continue };
+                    if left.kind() == "identifier" {
+                        let text = source.s(left).to_string();
+                        let row = self.row(source, right, &place);
+                        let row = row.unwrap_or_else(|| format!("{text}@{}:{}", source.rel, node.start_byte()));
+                        place.rows.insert(text.clone(), row);
+                        match self.read_under(source, right, &place, route) {
+                            Some(hold) => loaded.insert(text, hold),
+                            None => loaded.remove(&text),
+                        };
+                    }
+                }
                 "member_expression" => {
                     let (Some(object), Some(property)) = (field(node, "object"), field(node, "property")) else {
                         continue;
@@ -392,9 +544,9 @@ impl<'a> Index<'a> {
                         route.add_body(RawBody { name: name.into(), ..Default::default() });
                     }
                 }
-                "binary_expression" => self.read_comparison(source, node, route),
+                "binary_expression" => self.read_comparison(source, node, &loaded, &place, route),
                 "call_expression" => {
-                    self.read_call(source, node, &bodies, depth, visited, route, facts);
+                    self.read_call(source, node, &bodies, &loaded, &place, visited, route, facts);
                 }
                 _ => {}
             }
@@ -466,13 +618,32 @@ impl<'a> Index<'a> {
         source: &'a Source,
         node: Node<'a>,
         bodies: &HashSet<String>,
-        depth: usize,
-        visited: &mut HashSet<usize>,
+        loaded: &HashMap<String, Hold>,
+        place: &Place,
+        visited: &mut Visited,
         route: &mut RawRoute,
         facts: &mut Facts,
     ) {
         let Some(function) = field(node, "function") else { return };
         let args = field(node, "arguments").map(children).unwrap_or_default();
+        let always = !place.sometimes && enclosing_branch(source, node, &is_about_role).is_none();
+        let inside = || {
+            let mut trail = place.trail.clone();
+            trail.push((source.rel.clone(), node.start_byte()));
+            let transaction = transaction(source, node).map(|t| t.0).or(place.transaction);
+            let part = |n: Node| (source.rel.clone(), n.byte_range());
+            let within = place.within.iter().cloned().chain(branch(source, node)).collect();
+            let caught = place.caught.iter().cloned().chain(caught_in(node).into_iter().map(part)).collect();
+            let answered = place.answered || has_answered(source, node);
+            let loaded = loaded.clone();
+            Place { transaction, trail, sometimes: !always, within, caught, answered, loaded, ..place.clone() }
+        };
+        // A rule from a package, or one that is built elsewhere.
+        let called = source.s(function).rsplit('.').next().unwrap_or("");
+        let is_rule = RULE.is_match(called) && !SIGN_IN.is_match(called) && !args.is_empty();
+        if is_rule && !self.functions.contains_key(called) && refused_when(source, node).is_some() {
+            route.unread_guard.get_or_insert(format!("`{called}` ({})", source.at(node)));
+        }
 
         if function.kind() == "member_expression" {
             let property = field(function, "property").map(|p| source.s(p)).unwrap_or("");
@@ -480,7 +651,18 @@ impl<'a> Index<'a> {
             if let Some(op) = prisma_op(property)
                 && let Some(model) = self.prisma_model(source, object)
             {
-                self.read_query(source, node, model, op, property, args.first().copied(), bodies, route);
+                self.read_query(source, node, model, op, property, args.first().copied(), bodies, inside(), route);
+                return;
+            }
+            if ["$queryRaw", "$executeRaw", "$queryRawUnsafe", "$executeRawUnsafe"].contains(&property) {
+                let text = field(node, "arguments").map(|a| source.s(a)).unwrap_or("");
+                match LOCKED_TABLE.captures(text).filter(|_| FOR_UPDATE.is_match(text)) {
+                    Some(table) => match self.tables.get(&table[1].to_lowercase()) {
+                        Some(model) => route.locks.push((model.clone(), inside().transaction)),
+                        None => route.may_lock = true,
+                    },
+                    None => route.may_lock |= property.starts_with("$execute") || FOR_UPDATE.is_match(text),
+                }
                 return;
             }
             if property == "get" && source.s(object).trim_end_matches("()").to_lowercase().ends_with("headers") {
@@ -492,21 +674,37 @@ impl<'a> Index<'a> {
             // ["open", "draft"].includes(invoice.status)
             if property == "includes" && object.kind() == "array" {
                 if let Some((subject, _)) = args.first().and_then(|a| status_member(source, *a)) {
-                    for state in children(object).into_iter().flat_map(|c| self.literals(source, c)) {
-                        route.status_accepts.push(RawStatus { subject: subject.clone(), state });
+                    let states: Vec<String> =
+                        children(object).into_iter().flat_map(|c| self.literals(source, c)).collect();
+                    for state in &states {
+                        route.status_accepts.push(RawStatus { subject: subject.clone(), state: state.clone() });
+                    }
+                    if let Some(on) = args.first() {
+                        self.note_check(source, (node, *on), true, subject, states, loaded, place, route);
                     }
                 }
                 return;
             }
-            self.follow(source, property, &args, bodies, depth, visited, route, facts, true);
+            self.follow(source, property, &args, bodies, inside(), visited, route, facts, true);
         } else if function.kind() == "identifier" {
             let name = source.s(function);
             route.add_call(name);
+            // It counts for a proof if nothing was shown or changed before it, and nothing swallows it.
+            let changes = |q: &RawQuery| matches!(q.op, Op::Update | Op::Delete);
+            let first = !place.answered && !has_answered(source, node) && !route.queries.iter().any(changes);
+            let heard = place.caught.is_empty() && caught_in(node).is_empty();
+            if always && first && heard {
+                route.sure_calls.push(name.into());
+                let here = place.trail.is_empty() || leaves_by_throwing(node);
+                if here && refused_when(source, node) == Some(false) && settles(source, node, false, &is_about_role) {
+                    route.gates.push((name.into(), None));
+                }
+            }
             if SIGN_IN.is_match(name) {
                 route.signed_in = true;
                 return;
             }
-            self.follow(source, name, &args, bodies, depth, visited, route, facts, false);
+            self.follow(source, name, &args, bodies, inside(), visited, route, facts, false);
         }
     }
 
@@ -518,16 +716,21 @@ impl<'a> Index<'a> {
         name: &str,
         args: &[Node],
         bodies: &HashSet<String>,
-        depth: usize,
-        visited: &mut HashSet<usize>,
+        place: Place,
+        visited: &mut Visited,
         route: &mut RawRoute,
         facts: &mut Facts,
         is_method: bool,
     ) {
-        if depth >= MAX_CALL_DEPTH || METHODS.contains(&name) {
+        let mut place = place;
+        if METHODS.contains(&name) {
             return;
         }
         let Some(candidates) = self.functions.get(name) else { return };
+        if place.trail.len() > MAX_CALL_DEPTH {
+            route.status_unclear = true; // whatever it writes goes unread
+            return;
+        }
         let target =
             candidates.iter().find(|f| !is_method && f.source.rel == source.rel).or(match candidates.as_slice() {
                 [only] => Some(only),
@@ -538,12 +741,27 @@ impl<'a> Index<'a> {
             route.add_call(name);
         }
         let mut inner = HashSet::new();
+        let mut given = vec![];
+        let (mut rows, mut loaded) = (HashMap::new(), HashMap::new());
         for (param, arg) in parameter_names(target.source, target.node).iter().zip(args) {
             if bodies.contains(source.s(unwrap(*arg))) {
                 inner.insert(param.clone());
             }
+            given.push((
+                param.clone(),
+                is_mine(source, *arg, &place.mine, bodies),
+                is_request_key(source.s(*arg), &place.keys),
+            ));
+            let new = || format!("new@{}:{}", source.rel, arg.start_byte());
+            rows.insert(param.clone(), self.row(source, *arg, &place).unwrap_or_else(new));
+            if let Some(hold) = place.loaded.get(source.s(unwrap(*arg))) {
+                loaded.insert(param.clone(), *hold);
+            }
         }
-        self.read_function(*target, inner, depth + 1, visited, route, facts);
+        (place.rows, place.loaded) = (rows, loaded);
+        place.mine = given.iter().filter(|(_, mine, _)| *mine).map(|(p, ..)| p.clone()).collect();
+        place.keys = given.into_iter().filter(|(_, _, key)| *key).map(|(p, ..)| p).collect();
+        self.read_function(*target, inner, place, visited, route, facts);
     }
 
     /// `prisma.invoice` or `tx.invoice`, when `invoice` is a model.
@@ -571,8 +789,10 @@ impl<'a> Index<'a> {
         method: &str,
         arg: Option<Node>,
         bodies: &HashSet<String>,
+        place: Place,
         route: &mut RawRoute,
     ) {
+        let (mut asks, mut writes) = (None, false);
         let mut query = RawQuery {
             model: model.clone(),
             op,
@@ -583,17 +803,24 @@ impl<'a> Index<'a> {
             owner_filters: vec![],
             opaque: arg.is_some_and(|a| a.kind() != "object"),
             on_loaded_record: false,
+            mine: vec![],
+            unscoped: false,
+            row: None,
         };
+        let row = self.row(source, node, &place);
         for (key, value) in arg.map(|a| pairs(source, a)).unwrap_or_default() {
             match key.as_str() {
                 "where" => match value.map(unwrap) {
                     Some(v) if v.kind() == "object" => {
-                        read_filters(source, v, &mut query);
+                        read_filters(source, v, &mut query, &|v| is_mine(source, v, &place.mine, bodies), true);
                         for (k, v) in pairs(source, v) {
                             if let (true, Some(v)) = (is_status_field(&k), v) {
-                                for state in self.literals(source, v) {
+                                let states = self.asked_states(source, v);
+                                for state in &states {
+                                    let state = state.clone();
                                     route.status_accepts.push(RawStatus { subject: model.clone(), state });
                                 }
+                                asks = Some(states);
                             }
                         }
                     }
@@ -601,7 +828,18 @@ impl<'a> Index<'a> {
                 },
                 "data" | "create" | "update" => {
                     let Some(value) = value.map(unwrap) else { continue };
+                    // The whole request goes into the record, and it may hold a status.
+                    let takes = |b: &RawBody| is_status_field(&b.name);
+                    let whole = value.kind() != "object" || pairs(source, value).iter().any(|(k, _)| k == "...");
+                    if op == Op::Update && whole && (route.body.is_empty() || route.body.iter().any(takes)) {
+                        writes = true;
+                        route.status_unclear = true;
+                    }
                     for (k, v) in pairs(source, value) {
+                        if snake(&k).contains("idempoten") && key != "update" {
+                            let text = v.map(|v| source.s(v)).unwrap_or(&k);
+                            route.key_values.push(is_request_key(text, &place.keys));
+                        }
                         if !is_status_field(&k) {
                             continue;
                         }
@@ -612,7 +850,9 @@ impl<'a> Index<'a> {
                                 bodies.iter().any(|b| text.starts_with(&format!("{b}.")))
                             });
                             route.status_from_request |= from_body && op != Op::Create;
+                            route.status_unclear |= !from_body && op != Op::Create;
                         }
+                        writes |= op != Op::Create;
                         if op != Op::Create {
                             for state in states {
                                 route.status_writes.push(RawStatus { subject: model.clone(), state });
@@ -623,10 +863,201 @@ impl<'a> Index<'a> {
                 _ => {}
             }
         }
+        // A version column does the work of a lock.
+        let versioned = |f: &String| f.contains("version") || f == "updated_at";
+        route.may_lock |= op == Op::Update && query.filters.iter().any(versioned);
+        let at = source.at(node);
+        let transaction = place.transaction;
+        if writes {
+            let asks = asks.as_ref().is_some_and(|s| !s.is_empty());
+            route.state_writes.push(StateWrite {
+                subject: model.clone(),
+                asks,
+                transaction,
+                row: row.clone(),
+                query: node.id(),
+                trail: place.trail.clone(),
+            });
+        }
+        if let Some(states) = asks {
+            let hold = match transaction.filter(|t| route.locks.contains(&(model.clone(), Some(*t)))) {
+                _ if states.is_empty() => Hold::Unclear,
+                _ if op == Op::Update => Hold::InWrite,
+                Some(transaction) => Hold::Locked(transaction),
+                None => Hold::Free,
+            };
+            route.state_checks.push(StateCheck {
+                subject: model,
+                states,
+                refuses: false,
+                hold,
+                covers: place.within.clone(),
+                refused: None,
+                row,
+                query: node.id(),
+                trail: place.trail,
+                beside: None,
+                at,
+            });
+        }
         route.queries.push(query);
     }
 
-    fn read_comparison(&self, source: &Source, node: Node, route: &mut RawRoute) {
+    /// `"OPEN"`, `Status.OPEN` or `{ in: ["OPEN", "DRAFT"] }`. Nothing for any other condition.
+    fn asked_states(&self, source: &Source, value: Node) -> Vec<String> {
+        let value = unwrap(value);
+        match pairs(source, value).as_slice() {
+            [] => self.literals(source, value),
+            [(key, Some(list))] if key == "in" => {
+                children(unwrap(*list)).into_iter().flat_map(|n| self.literals(source, n)).collect()
+            }
+            [(key, Some(one))] if key == "equals" => self.literals(source, *one),
+            _ => vec![],
+        }
+    }
+
+    /// A name for the record an expression holds, or for the value it is. The
+    /// same name means the same row.
+    fn row(&self, source: &Source, node: Node, place: &Place) -> Option<String> {
+        let node = unwrap(node);
+        let of_id = |row: String| row.strip_suffix("->id").map(str::to_string).unwrap_or(row);
+        match node.kind() {
+            "identifier" | "shorthand_property_identifier" => {
+                let name = source.s(node);
+                Some(place.rows.get(name).cloned().unwrap_or_else(|| format!("{name}@{}:{}", source.rel, place.start)))
+            }
+            "member_expression" => {
+                let property = source.s(field(node, "property")?);
+                Some(format!("{}->{property}", self.row(source, field(node, "object")?, place)?))
+            }
+            "string" => string(source, node),
+            "call_expression" => {
+                let function = field(node, "function").filter(|f| f.kind() == "member_expression")?;
+                let name = source.s(field(function, "property")?);
+                let found = || format!("found@{}:{}", source.rel, node.start_byte());
+                if name.starts_with("$queryRaw") {
+                    // SELECT ... WHERE id = ${id} FOR UPDATE
+                    let mut id = None;
+                    walk(node, &mut |n| {
+                        if n.kind() == "template_substitution" {
+                            let before = source.text[node.start_byte()..n.start_byte()].trim_end();
+                            let column = before.strip_suffix('=').map(|b| b.trim_end().trim_end_matches('"'));
+                            if column.is_some_and(|c| c.ends_with("\"id") || c.ends_with(" id") || c.ends_with(".id")) {
+                                id = children(n).first().copied();
+                            }
+                        }
+                    });
+                    return Some(id.and_then(|n| self.row(source, n, place)).map_or_else(found, of_id));
+                }
+                let op = prisma_op(name)?;
+                let filter = children(field(node, "arguments")?)
+                    .first()
+                    .and_then(|a| pairs(source, *a).into_iter().find(|(k, _)| k == "where").and_then(|(_, v)| v));
+                let id = filter.and_then(|w| self.id_asked(source, unwrap(w), place)).map(of_id);
+                if name.ends_with("Many") || op == Op::Create { id } else { Some(id.unwrap_or_else(found)) }
+            }
+            _ => None,
+        }
+    }
+
+    /// The value that a `where` asks the id to have.
+    fn id_asked(&self, source: &Source, filter: Node, place: &Place) -> Option<String> {
+        if filter.kind() != "object" {
+            return None;
+        }
+        children(filter).into_iter().find_map(|n| {
+            if n.kind() == "shorthand_property_identifier" {
+                return self.row(source, n, place).filter(|_| source.s(n) == "id");
+            }
+            let (key, value) = (field(n, "key")?, unwrap(field(n, "value")?));
+            match source.s(key) {
+                "id" => self.row(source, value, place),
+                "AND" if value.kind() == "array" => {
+                    children(value).into_iter().find_map(|part| self.id_asked(source, unwrap(part), place))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// For a variable set from a database read: whether the row stays as it was read.
+    fn read_under(&self, source: &Source, value: Node, place: &Place, route: &RawRoute) -> Option<Hold> {
+        let call = unwrap(value);
+        let function = field(call, "function").filter(|f| f.kind() == "member_expression")?;
+        let property = source.s(field(function, "property")?);
+        let here = transaction(source, call);
+        let id = here.map(|t| t.0).or(place.transaction);
+        if property.starts_with("$queryRaw") {
+            let locks = FOR_UPDATE.is_match(source.s(call));
+            return Some(id.filter(|_| locks).map_or(Hold::Unclear, Hold::Locked));
+        }
+        prisma_op(property).filter(|op| *op == Op::Read)?;
+        let model = self.prisma_model(source, unwrap(field(function, "object")?))?;
+        let locked = id.filter(|t| here.is_some_and(|h| h.1) || route.locks.contains(&(model, Some(*t))));
+        Some(locked.map_or(Hold::Free, Hold::Locked))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn note_check(
+        &self,
+        source: &Source,
+        (node, status): (Node, Node),
+        equal: bool,
+        subject: String,
+        states: Vec<String>,
+        loaded: &HashMap<String, Hold>,
+        place: &Place,
+        route: &mut RawRoute,
+    ) {
+        let part = |n: Node| (source.rel.clone(), n.byte_range());
+        let mut trail = place.trail.clone();
+        trail.push((source.rel.clone(), node.start_byte()));
+        let mut check = StateCheck {
+            // A record that came from elsewhere, such as an argument.
+            hold: loaded.get(&subject).copied().unwrap_or(Hold::Free),
+            subject,
+            refuses: false,
+            covers: place.within.iter().cloned().chain(branch(source, node)).collect(),
+            refused: None,
+            row: field(unwrap(status), "object").and_then(|o| self.row(source, o, place)),
+            query: node.id(),
+            trail,
+            beside: None,
+            at: source.at(node),
+            states,
+        };
+        // Turned away when the comparison is true, or when it is false.
+        let refused_when = refused_when(source, node);
+        match refused_when {
+            Some(when) if settles(source, node, when, &is_about_status) => {
+                check.refuses = equal == when;
+                if leaves_by_throwing(node) {
+                    check.covers.extend(caught_in(node).into_iter().map(part).chain(place.caught.iter().cloned()));
+                } else {
+                    check.covers.extend(function_around(node).map(part));
+                }
+                check.refused = block_when_refused(node).map(part);
+            }
+            None if equal && settles(source, node, false, &is_about_status) => match body_it_guards(source, node) {
+                Some(body) => check.covers.push(part(body)),
+                None => check.hold = Hold::Unclear,
+            },
+            _ => check.hold = Hold::Unclear,
+        }
+        if check.states.is_empty() {
+            check.hold = Hold::Unclear;
+        }
+        route.state_checks.push(check);
+    }
+
+    fn read_comparison(
+        &self,
+        source: &Source,
+        node: Node,
+        loaded: &HashMap<String, Hold>,
+        place: &Place,
+        route: &mut RawRoute,
+    ) {
         let op = operator(source, node);
         if !["===", "!==", "==", "!="].contains(&op) {
             return;
@@ -634,6 +1065,8 @@ impl<'a> Index<'a> {
         let (Some(left), Some(right)) = (field(node, "left"), field(node, "right")) else { return };
         for (a, b) in [(left, right), (right, left)] {
             let Some((subject, _)) = status_member(source, a) else { continue };
+            let states = self.literals(source, b);
+            self.note_check(source, (node, a), op.starts_with('='), subject.clone(), states, loaded, place, route);
             if op.starts_with('=') && leads_to_refusal(node) {
                 continue; // `if (x.status === "paid") return conflict()` rules the state out.
             }
@@ -681,13 +1114,28 @@ impl<'a> Index<'a> {
                 let Some((subject, property)) = member(source, a) else { continue };
                 if property == "role" {
                     self.add_roles(source, node, b, facts);
-                } else if is_user_id(source, b) && property != "id" {
-                    facts.owner_signs.push(OwnerSign {
+                } else if property != "id" {
+                    let by_owner = is_user_id(source, b);
+                    let theirs = is_mine(source, b, &HashSet::new(), &HashSet::new());
+                    if !by_owner && !theirs {
+                        continue;
+                    }
+                    let plain_id = source.s(unwrap(b)) == "userId" && from_session(source, b, "userId");
+                    let sign = OwnerSign {
                         subject,
                         key: snake(&property),
                         name: enclosing_function(source, node),
                         at: source.at(node),
-                    });
+                        // A name can lie. A proof needs to see where the user comes from.
+                        firm: (theirs || plain_id)
+                            && is_firm(source, node)
+                            && enclosing_branch(source, node, &is_about_role).is_none()
+                            && caught_in(node).is_empty()
+                            && !has_answered(source, node),
+                        effect: effect(source, node),
+                        row: None,
+                    };
+                    if by_owner { &mut facts.owner_signs } else { &mut facts.tenant_signs }.push(sign);
                 }
             }
         });
@@ -707,8 +1155,115 @@ impl Index<'_> {
     }
 }
 
+/// Names that stand for the signed-in user.
+const USERS: [&str; 9] = ["user", "currentUser", "me", "principal", "viewer", "actor", "account", "session", "auth"];
+
+/// Whether an expression is the signed-in user or their session.
+fn is_user(source: &Source, node: Node, bodies: &HashSet<String>) -> bool {
+    let text = source.s(node).replace(['?', '!'], "");
+    let root = text.split('.').next().unwrap_or("");
+    let sent = bodies.contains(root) || ["req", "request", "body", "input", "params", "data"].contains(&root);
+    !sent && text.rsplit('.').next().is_some_and(|last| USERS.contains(&last)) && from_session(source, node, root)
+}
+
+/// Whether a variable holds what signing in gave. A parameter does: what it is
+/// called is all there is to go by. A variable does if its value says so.
+fn from_session(source: &Source, node: Node, name: &str) -> bool {
+    let mut function = node.parent();
+    while let Some(f) = function {
+        if FUNCTION_KINDS.contains(&f.kind()) {
+            let mut value = None;
+            walk(f, &mut |n| {
+                if n.kind() == "variable_declarator" && field(n, "name").is_some_and(|x| declares(source, x, name)) {
+                    value = field(n, "value");
+                }
+            });
+            if let Some(value) = value {
+                let text = source.s(value).to_lowercase();
+                let signs = ["auth", "session", "cookie", "token", "currentuser", "getuser", "requireuser"];
+                return signs.iter().any(|w| text.contains(w));
+            }
+        }
+        function = f.parent();
+    }
+    true
+}
+
+/// Whether a pattern such as `{ user, team }` declares a name.
+fn declares(source: &Source, pattern: Node, name: &str) -> bool {
+    let mut found = false;
+    walk(pattern, &mut |n| found |= children(n).is_empty() && source.s(n) == name);
+    found
+}
+
+fn effect(source: &Source, node: Node) -> Effect {
+    if refused_when(source, node).is_none() {
+        return Effect::Answers;
+    }
+    let mut current = Some(node);
+    while let Some(n) = current.filter(|n| n.kind() != "if_statement") {
+        current = n.parent();
+    }
+    match current.and_then(|i| first(field(i, "consequence")?, &["throw_statement"])) {
+        Some(_) => Effect::Throws,
+        None => Effect::Returns,
+    }
+}
+
+/// Whether an expression is a value of the signed-in user's, such as
+/// `session.user.practiceId`, or a variable that was set to one.
+fn is_mine(source: &Source, node: Node, mine: &HashSet<String>, bodies: &HashSet<String>) -> bool {
+    let node = unwrap(node);
+    match node.kind() {
+        "identifier" | "shorthand_property_identifier" => mine.contains(source.s(node)),
+        "member_expression" => field(node, "object").is_some_and(|o| is_user(source, unwrap(o), bodies)),
+        _ => false,
+    }
+}
+
+/// Whether only the owner gets past this comparison, except by role.
+fn is_firm(source: &Source, node: Node) -> bool {
+    let equal = operator(source, node).starts_with('=');
+    if let Some(when) = refused_when(source, node) {
+        return when != equal && settles(source, node, when, &is_about_role);
+    }
+    // `return user.role === "admin" || project.ownerId === user.id`
+    if !equal || !settles(source, node, false, &is_about_role) {
+        return false;
+    }
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        match parent.kind() {
+            "parenthesized_expression" => {}
+            "binary_expression" if ["&&", "||"].contains(&operator(source, parent)) => {}
+            "arrow_function" => return true,
+            "return_statement" => {
+                // Every other way to a yes has to be about the role.
+                let mut function = parent.parent();
+                while let Some(f) = function.filter(|f| !FUNCTION_KINDS.contains(&f.kind())) {
+                    function = f.parent();
+                }
+                let mut others = true;
+                if let Some(f) = function {
+                    walk(f, &mut |n| {
+                        if n.kind() == "return_statement" && n != parent {
+                            let text = source.s(n).trim_start_matches("return").trim_matches([' ', ';']);
+                            others &= ["false", "null", ""].contains(&text) || is_about_role(text);
+                        }
+                    });
+                }
+                return others;
+            }
+            _ => return false,
+        }
+        current = parent;
+    }
+    false
+}
+
 /// Keys of a `where` object, including those inside AND, OR and compound keys.
-fn read_filters(source: &Source, object: Node, query: &mut RawQuery) {
+/// `binds`: a row has to meet this part, whatever else it meets.
+fn read_filters(source: &Source, object: Node, query: &mut RawQuery, is_mine: &dyn Fn(Node) -> bool, binds: bool) {
     for (key, value) in pairs(source, object) {
         let nested = value.map(unwrap).filter(|v| matches!(v.kind(), "object" | "array"));
         if key == "..." {
@@ -725,11 +1280,24 @@ fn read_filters(source: &Source, object: Node, query: &mut RawQuery) {
         match nested {
             Some(array) if array.kind() == "array" => {
                 for item in children(array) {
-                    read_filters(source, item, query);
+                    read_filters(source, item, query, is_mine, binds && key == "AND");
                 }
             }
-            Some(inner) => read_filters(source, inner, query),
+            Some(inner) => {
+                let binds = binds && !["OR", "NOT", "not", "none", "every", "isNot"].contains(&key.as_str());
+                if binds && pairs(source, inner).iter().any(|(k, v)| k == "equals" && v.is_some_and(is_mine)) {
+                    query.mine.push(snake(&key));
+                }
+                read_filters(source, inner, query, is_mine, binds)
+            }
             None => {
+                // `{ practiceId }` is short for `{ practiceId: practiceId }`.
+                let own = value.or_else(|| {
+                    children(object).into_iter().find(|n| n.kind().starts_with("shorthand") && source.s(*n) == key)
+                });
+                if binds && own.is_some_and(is_mine) {
+                    query.mine.push(snake(&key));
+                }
                 if value.is_some_and(|v| is_user_id(source, v)) {
                     query.owner_filters.push(snake(&key));
                 }
@@ -911,6 +1479,95 @@ fn leads_to_refusal(node: Node) -> bool {
         }
     }
     false
+}
+
+/// Like `refusal` for PHP: whether the request is turned away when the
+/// expression is true, or when it is false. Nothing if it is not turned away.
+fn refused_when(source: &Source, node: Node) -> Option<bool> {
+    let mut when = true;
+    let mut current = node;
+    loop {
+        let parent = current.parent()?;
+        match parent.kind() {
+            "parenthesized_expression" => {}
+            "binary_expression" if ["&&", "||"].contains(&operator(source, parent)) => {}
+            "unary_expression" if operator(source, parent) == "!" => when = !when,
+            "if_statement" => {
+                let asked = field(parent, "condition") == Some(current);
+                let then = field(parent, "consequence")?;
+                let inside = if then.kind() == "statement_block" { children(then) } else { vec![then] };
+                let leaves = inside.last().is_some_and(|n| matches!(n.kind(), "return_statement" | "throw_statement"));
+                let acts = [".update", ".create", ".delete", ".upsert"].iter().any(|w| source.s(then).contains(w));
+                return (asked && leaves && !acts).then_some(when);
+            }
+            _ => return None,
+        }
+        current = parent;
+    }
+}
+
+/// The part of its function that may be skipped and that a node is in.
+fn branch(source: &Source, node: Node) -> Option<Part> {
+    enclosing_branch(source, node, &|_| false).map(|b| (source.rel.clone(), b.byte_range()))
+}
+
+/// The body of the `if` whose condition a node is part of.
+fn block_when_refused(node: Node) -> Option<Node> {
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        if parent.kind() == "if_statement" {
+            return field(parent, "consequence");
+        }
+        current = parent;
+    }
+    None
+}
+
+fn leaves_by_throwing(node: Node) -> bool {
+    block_when_refused(node).is_some_and(|b| {
+        let last = if b.kind() == "statement_block" { children(b).last().copied() } else { Some(b) };
+        last.is_some_and(|n| n.kind() == "throw_statement")
+    })
+}
+
+/// Whether an earlier `return` of the same function may have answered with a
+/// record: with a variable that was read from somewhere.
+fn has_answered(source: &Source, node: Node) -> bool {
+    let Some(function) = function_around(node) else { return false };
+    let mut read: HashSet<String> = HashSet::new();
+    let mut answered = false;
+    walk(function, &mut |n| {
+        if n.end_byte() > node.start_byte() {
+            return;
+        }
+        if n.kind() == "variable_declarator"
+            && let (Some(name), Some(value)) = (field(n, "name"), field(n, "value"))
+            && source.s(value).contains("await")
+            && name.kind() == "identifier"
+        {
+            read.insert(source.s(name).to_string());
+        }
+        let skipped = || enclosing_branch(source, n, &is_about_role).is_some();
+        if n.kind() == "return_statement" && function_around(n) == Some(function) && skipped() {
+            walk(n, &mut |v| answered |= v.kind() == "identifier" && read.contains(source.s(v)));
+        }
+    });
+    answered
+}
+
+/// The `$transaction` call a node runs in, and whether it is serializable.
+fn transaction(source: &Source, node: Node) -> Option<(usize, bool)> {
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        if parent.kind() == "call_expression"
+            && field(parent, "arguments") == Some(current)
+            && field(parent, "function").is_some_and(|f| source.s(f).ends_with(".$transaction"))
+        {
+            return Some((parent.id(), source.s(parent).contains("Serializable")));
+        }
+        current = parent;
+    }
+    None
 }
 
 /// Resolves a variable name to a model by naming convention.
