@@ -70,3 +70,45 @@ jobs:
       - run: cargo build --release --locked
       - run: node bench/mutants.mjs lantern
       - run: node bench/mutants.mjs fieldwork
+
+  # Runs the Next.js app from authz-bench: its four labelled bugs, then seven more guards removed in one build.
+  bench-next:
+    name: Planted faults (Next.js)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: ci-test-password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      AUTHZ_BENCH: ${{ github.workspace }}/authz-bench
+      PGUSER: postgres
+      PGPASSWORD: ci-test-password
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: zaghadon/authz-bench
+          ref: ff917f7f38c16edfd2ed05a87b62a008a7d35a2c # v0.1.0
+          path: authz-bench
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      # Run inside runner/, where Corepack finds the pnpm version to use.
+      - run: corepack enable && pnpm install --frozen-lockfile
+        working-directory: authz-bench/runner
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      - run: node bench/measure.mjs --app nextjs-prisma
+      - run: node bench/mutants.mjs next
